@@ -92,6 +92,15 @@
       "est_min": 50,
       "took_min": 0,
       "notes": "Add Rocketbox Bip01 scheme and 1-click multi-frame clip retargeting via (F, S, P) frame transfer."
+    },
+    {
+      "id": "FPHS-11",
+      "title": "Paint-to-Grip v2 (Beta): Face-Surface Brush & Non-Blocking UI Exit",
+      "status": "todo",
+      "category": "UI",
+      "est_min": 30,
+      "took_min": 0,
+      "notes": "Paint full highlighted mesh faces (not single dots/lines) and ensure UI region clicks never block Stop/Cancel."
     }
   ]
 }
