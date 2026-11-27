@@ -42,6 +42,7 @@ _GUARD_BUSY = False
 _LAST_SAFE_QUATS = {}    # (rig_name, bone_name) -> Quaternion
 _COLLISION_ALERT = None  # dict or None: {hint, blocker, blocker_bone, point_world, overlap_mm}
 _TACTILE_DOTS = {"touch": [], "clip": []}
+_PAINT_MODE_ACTIVE = False
 _PREVIEW_COLL = None
 _DRAW_HANDLE_2D = None
 
@@ -448,13 +449,45 @@ def _on_depsgraph_update(scene, depsgraph):
 
 
 def _draw_collision_hud_2d():
-    if not _COLLISION_ALERT:
-        return
     ctx = bpy.context
-    if not ctx or not hasattr(ctx.scene, "fphs") or ctx.scene.fphs.collision_guard == "OFF":
+    if not ctx or not hasattr(ctx.scene, "fphs"):
         return
     reg = ctx.region
     if not reg:
+        return
+
+    # 1. Paint-to-Grip Active Mode Banner (unmistakable visual indicator!)
+    if _PAINT_MODE_ACTIVE:
+        props = ctx.scene.fphs
+        text = f"PAINT MODE: {props.paint_side.upper()} {props.paint_surface.upper()} PAD  |  Click Item to Paint  |  Right-Click / ESC to Exit"
+        font_id = 0
+        blf.size(font_id, 16)
+        tw, th = blf.dimensions(font_id, text)
+        pad_x, pad_y = 18, 9
+        cx = reg.width * 0.5
+        top_y = reg.height - 48
+        x0, y0 = cx - tw * 0.5 - pad_x, top_y - pad_y
+        x1, y1 = cx + tw * 0.5 + pad_x, top_y + th + pad_y
+        col = gp.SURFACE_COLORS.get(props.paint_surface, (1.0, 0.55, 0.15, 0.95))
+        shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+        gpu.state.blend_set("ALPHA")
+        batch = batch_for_shader(shader, "TRIS", {"pos": ((x0, y0), (x1, y0), (x1, y1), (x0, y1))}, indices=((0, 1, 2), (0, 2, 3)))
+        shader.bind()
+        shader.uniform_float("color", (0.06, 0.09, 0.14, 0.92))
+        batch.draw(shader)
+        border = ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))
+        gpu.state.line_width_set(2.5)
+        batch_b = batch_for_shader(shader, "LINE_STRIP", {"pos": border})
+        shader.uniform_float("color", col)
+        batch_b.draw(shader)
+        gpu.state.line_width_set(1.0)
+        gpu.state.blend_set("NONE")
+        blf.position(font_id, cx - tw * 0.5, top_y, 0)
+        blf.color(font_id, col[0], col[1], col[2], 1.0)
+        blf.draw(font_id, text)
+        return
+
+    if not _COLLISION_ALERT or ctx.scene.fphs.collision_guard == "OFF":
         return
     text = _COLLISION_ALERT["hint"]
     font_id = 0
@@ -1331,49 +1364,109 @@ class FPHS_OT_OpenPoseGallery(bpy.types.Operator):
 class FPHS_OT_PaintGripZone(bpy.types.Operator):
     bl_idname = "fphs.paint_grip_zone"
     bl_label = "Paint Grip Zone on Item"
-    bl_description = "Left-click / drag directly on any item in the 3D viewport to paint where the chosen hand surface should grip it (Right-click or Esc to finish)"
+    bl_description = "Toggle 3D Paint-to-Grip brush on items (Right-Click, ESC, Enter, Space, or click Stop Painting to exit)"
 
     _painting = False
 
+    def _finish(self, context):
+        global _PAINT_MODE_ACTIVE
+        _PAINT_MODE_ACTIVE = False
+        self._painting = False
+        try:
+            context.window.cursor_modal_restore()
+        except Exception:
+            pass
+        context.workspace.status_text_set(None)
+        context.scene.fphs.last_status = "Exited Paint Mode"
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+        return {"FINISHED"}
+
+    def _in_view3d_canvas(self, context, event):
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                for reg in area.regions:
+                    if reg.type == "WINDOW":
+                        if (reg.x <= event.mouse_x <= reg.x + reg.width) and (reg.y <= event.mouse_y <= reg.y + reg.height):
+                            return area, reg
+        return None, None
+
     def modal(self, context, event):
-        if event.type in {"RIGHTMOUSE", "ESC"}:
-            context.workspace.status_text_set(None)
-            context.scene.fphs.last_status = "Finished painting grip zone"
-            return {"FINISHED"}
+        global _PAINT_MODE_ACTIVE
+        if not _PAINT_MODE_ACTIVE:
+            return self._finish(context)
+
+        if event.type in {"RIGHTMOUSE", "ESC", "RET", "NUMPAD_ENTER", "SPACE"} and event.value == "PRESS":
+            return self._finish(context)
+
+        # Pass through ANY click outside the 3D Viewport canvas so sidebar buttons & menus still work!
+        area, reg = self._in_view3d_canvas(context, event)
+        if area is None:
+            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+                self._painting = False
+            return {"PASS_THROUGH"}
 
         if event.type == "LEFTMOUSE":
             if event.value == "PRESS":
                 self._painting = True
-                self._do_paint(context, event)
+                self._do_paint(context, area, reg, event)
                 return {"RUNNING_MODAL"}
             elif event.value == "RELEASE":
                 self._painting = False
                 return {"RUNNING_MODAL"}
 
         if event.type == "MOUSEMOVE" and self._painting:
-            self._do_paint(context, event)
+            self._do_paint(context, area, reg, event)
             return {"RUNNING_MODAL"}
 
         return {"PASS_THROUGH"}
 
-    def _do_paint(self, context, event):
+    def _do_paint(self, context, area, reg, event):
         props = context.scene.fphs
-        hit_obj, _zone = gp.raycast_paint_from_mouse(context, event, props.paint_side, props.paint_surface)
+        # Compute local coordinates relative to the 3D WINDOW region
+        class _LocalEvent:
+            pass
+        le = _LocalEvent()
+        le.mouse_region_x = event.mouse_x - reg.x
+        le.mouse_region_y = event.mouse_y - reg.y
+        with context.temp_override(area=area, region=reg):
+            hit_obj, _zone = gp.raycast_paint_from_mouse(context, le, props.paint_side, props.paint_surface)
         if hit_obj:
             props.paint_prop = hit_obj.name
             props.last_status = f"Painted {props.paint_side.upper()} {props.paint_surface.upper()} on {hit_obj.name}"
-            context.area.tag_redraw()
+            area.tag_redraw()
 
     def invoke(self, context, event):
-        if context.area.type != "VIEW_3D":
-            self.report({"WARNING"}, "Run Paint Grip Zone inside the 3D Viewport.")
-            return {"CANCELLED"}
+        global _PAINT_MODE_ACTIVE
+        # Clicking the button while already in Paint Mode cleanly toggles it OFF!
+        if _PAINT_MODE_ACTIVE:
+            _PAINT_MODE_ACTIVE = False
+            try:
+                context.window.cursor_modal_restore()
+            except Exception:
+                pass
+            context.workspace.status_text_set(None)
+            context.scene.fphs.last_status = "Exited Paint Mode"
+            for area in context.screen.areas:
+                if area.type == "VIEW_3D":
+                    area.tag_redraw()
+            return {"FINISHED"}
+
         self._painting = False
+        _PAINT_MODE_ACTIVE = True
         props = context.scene.fphs
+        try:
+            context.window.cursor_modal_set("PAINT_BRUSH")
+        except Exception:
+            pass
         context.workspace.status_text_set(
-            f"PAINT-TO-GRIP ({props.paint_side.upper()} {props.paint_surface.upper()}): Left-Click/Drag on item to paint | Right-Click or ESC to finish"
+            f"PAINT MODE ({props.paint_side.upper()} {props.paint_surface.upper()}): Click item to paint | Right-Click / ESC to Exit"
         )
         context.window_manager.modal_handler_add(self)
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
         return {"RUNNING_MODAL"}
 
 
@@ -1524,8 +1617,13 @@ class VIEW3D_PT_FPHS_PaintGrip(bpy.types.Panel):
         layout.prop(props, "paint_surface", text="Surface")
 
         row = layout.row(align=True)
-        row.scale_y = 1.3
-        row.operator("fphs.paint_grip_zone", text="Paint Zone on Item", icon="BRUSH_DATA")
+        row.scale_y = 1.35
+        row.alert = _PAINT_MODE_ACTIVE
+        row.operator(
+            "fphs.paint_grip_zone",
+            text="STOP PAINTING (ESC / Right-Click)" if _PAINT_MODE_ACTIVE else "Paint Zone on Item",
+            icon="CANCEL" if _PAINT_MODE_ACTIVE else "BRUSH_DATA",
+        )
         op = row.operator("fphs.clear_grip_zones", text="", icon="X"); op.clear_all = False
 
         # List active painted zones
