@@ -1203,22 +1203,14 @@ class FPHS_OT_OrbitStudioCamera(bpy.types.Operator):
 class FPHS_OT_OpenPoseGallery(bpy.types.Operator):
     bl_idname = "fphs.open_pose_gallery"
     bl_label = "Visual Hand Pose Gallery"
-    bl_description = "Open standalone visual grid of rendered hand pose thumbnails and names"
-
-    large_mode: bpy.props.BoolProperty(name="Large View", default=False)
+    bl_description = "Open standalone visual grid of first-person both-hands pose thumbnails and names"
 
     def invoke(self, context, event):
-        w = 880 if self.large_mode else 580
-        return context.window_manager.invoke_props_dialog(self, width=w)
+        return context.window_manager.invoke_props_dialog(self, width=780)
 
     def draw(self, context):
         layout = self.layout
         props = context.scene.fphs
-        hdr = layout.row(align=True)
-        hdr.label(text="Visual Hand Pose Gallery (Click Any Pose to Apply)", icon="IMAGE_DATA")
-        op_sz = hdr.operator("fphs.open_pose_gallery", text="Full / Wide" if not self.large_mode else "Compact", icon="FULLSCREEN_ENTER" if not self.large_mode else "FULLSCREEN_EXIT")
-        op_sz.large_mode = not self.large_mode
-
         row = layout.row(align=True)
         row.prop(props, "side", expand=True)
         row.prop(props, "blend", slider=True)
@@ -1228,14 +1220,12 @@ class FPHS_OT_OpenPoseGallery(bpy.types.Operator):
         lib = load_library().get("poses", {})
         cat = props.pose_category
         items = [(k, v) for k, v in lib.items() if cat == "ALL" or v.get("category", "Custom") == cat]
-        cols = 5 if self.large_mode else 4
-        icon_scale = 6.5 if self.large_mode else 4.8
-        grid = layout.grid_flow(row_major=True, columns=cols, even_columns=True, even_rows=True, align=False)
+        grid = layout.grid_flow(row_major=True, columns=4, even_columns=True, even_rows=True, align=False)
         for pname, _pdata in items:
             card = grid.box()
             icon_id = _get_pose_icon_id(pname)
             if icon_id:
-                card.template_icon(icon_value=icon_id, scale=icon_scale)
+                card.template_icon(icon_value=icon_id, scale=6.0)
             op = card.operator("fphs.apply_pose", text=pname)
             op.pose_name = pname
 

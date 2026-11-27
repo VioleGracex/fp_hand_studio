@@ -24,9 +24,7 @@ def pose_slug(name):
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
-def render_single_pose_thumbnail(rig, pose_name, side="r", out_dir=THUMB_DIR):
-    import hand_kinematics as hk
-
+def render_single_pose_thumbnail(rig, pose_name, side="both", out_dir=THUMB_DIR):
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, f"{pose_slug(pose_name)}.png")
     scene = bpy.context.scene
@@ -34,37 +32,29 @@ def render_single_pose_thumbnail(rig, pose_name, side="r", out_dir=THUMB_DIR):
     if not cam:
         return None
 
-    # Hide scene props during clean hand-pose thumbnail capture
+    # Hide scene props during clean first-person both-hands thumbnail capture
     hidden_props = []
     for obj in bpy.data.objects:
         if obj.type == "MESH" and obj.name.startswith("SM_") and not obj.hide_render:
             obj.hide_render = True
             hidden_props.append(obj)
 
-    orig_loc, orig_rot, orig_ang = cam.location.copy(), cam.rotation_euler.copy(), cam.data.angle
     orig_rx, orig_ry = scene.render.resolution_x, scene.render.resolution_y
     orig_eng = scene.render.engine
     orig_fp = scene.render.filepath
+    orig_ang = cam.data.angle
     try:
-        m = hk.get_hand_model(rig, side)
-        fk_w, _ = m.fk_from_live_rig(use_world=True)
-        h_w, F_w, S_w, P_w = fk_w["hand_frame"]
-        hand_c = h_w + F_w * 0.068 + P_w * 0.015
-        # Clean 3/4 palm-facing framing so every grip silhouette reads at thumbnail size
-        cam.data.angle = math.radians(36.0)
-        cam.location = hand_c + P_w * 0.145 - S_w * 0.085 - F_w * 0.055
-        up_ref = F_w
-        cam.rotation_euler = (hand_c - cam.location).normalized().to_track_quat("-Z", "Y").to_euler()
-
+        # First-Person Camera framing BOTH hands cleanly!
+        cam.data.angle = math.radians(46.0)
         scene.render.engine = "BLENDER_EEVEE"
-        scene.render.resolution_x = 256
-        scene.render.resolution_y = 256
+        scene.render.resolution_x = 320
+        scene.render.resolution_y = 200
         scene.render.filepath = out_path
         bpy.ops.render.render(write_still=True)
     finally:
         for obj in hidden_props:
             obj.hide_render = False
-        cam.location, cam.rotation_euler, cam.data.angle = orig_loc, orig_rot, orig_ang
+        cam.data.angle = orig_ang
         scene.render.resolution_x, scene.render.resolution_y = orig_rx, orig_ry
         scene.render.engine = orig_eng
         scene.render.filepath = orig_fp
@@ -94,9 +84,10 @@ def main():
     rendered = []
     try:
         for pname, pdata in lib.items():
+            fphs.apply_pose_to_hand(rig, pdata, "l", blend=1.0, keyframe=False)
             fphs.apply_pose_to_hand(rig, pdata, "r", blend=1.0, keyframe=False)
             bpy.context.view_layer.update()
-            out = render_single_pose_thumbnail(rig, pname, side="r", out_dir=THUMB_DIR)
+            out = render_single_pose_thumbnail(rig, pname, side="both", out_dir=THUMB_DIR)
             rendered.append(out)
             print(f"THUMB_OK: {pname} -> {os.path.basename(out)}")
     finally:
