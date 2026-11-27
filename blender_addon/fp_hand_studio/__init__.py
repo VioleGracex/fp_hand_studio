@@ -721,6 +721,72 @@ class FPHandStudioProps(bpy.types.PropertyGroup):
     new_pose_name: bpy.props.StringProperty(name="Pose Name", default="My Custom Grip")
     save_side: bpy.props.EnumProperty(name="From Hand", items=[("l", "Left", ""), ("r", "Right", "")], default="r")
     last_status: bpy.props.StringProperty(default="Ready")
+    forearm_swivel: bpy.props.FloatProperty(
+        name="Forearm Swivel (Elbow)",
+        description="Swing ONLY the forearm & elbow wider/tighter while keeping wrist & hand locked in place",
+        default=25.0,
+        min=-45.0,
+        max=95.0,
+        step=100,
+        precision=0,
+        update=_on_forearm_swivel_update,
+    )
+
+
+def _apply_forearm_swivel(rig, side, angle_deg, keyframe=False):
+    """Swing ONLY the forearm & elbow around the shoulder->wrist axis while keeping wrist & hand locked in place."""
+    side = side.lower()
+    other = "r" if side == "l" else "l"
+    S = side.upper()
+    pb_u = rig.pose.bones.get(f"upperarm_{side}")
+    pb_uo = rig.pose.bones.get(f"upperarm_{other}")
+    pb_ch = rig.pose.bones.get(f"CTRL_Hand_{S}")
+    pb_ce = rig.pose.bones.get(f"CTRL_Elbow_{S}")
+    if not (pb_u and pb_ch and pb_ce):
+        return False
+    W = rig.matrix_world
+    sh = W @ pb_u.head
+    wr = W @ pb_ch.head
+    axis = wr - sh
+    if axis.length < 1e-4:
+        return False
+    axis.normalize()
+    mid = (sh + wr) * 0.5
+
+    # Outward direction away from opposite shoulder (works in any rig orientation!)
+    out_raw = (sh - (W @ pb_uo.head)) if pb_uo else Vector((1.0 if side == "l" else -1.0, 0.0, 0.0))
+    out_dir = out_raw - axis * out_raw.dot(axis)
+    if out_dir.length < 1e-4:
+        out_dir = Vector((1.0 if side == "l" else -1.0, 0.0, 0.0))
+    out_dir.normalize()
+
+    down_raw = Vector((0.0, 0.0, -1.0))
+    down_dir = down_raw - axis * down_raw.dot(axis)
+    down_dir = down_dir - out_dir * down_dir.dot(out_dir)
+    if down_dir.length < 1e-4:
+        down_dir = axis.cross(out_dir)
+    down_dir.normalize()
+
+    rad = math.radians(hk.clamp(float(angle_deg), -45.0, 95.0))
+    pole_w = mid + (down_dir * math.cos(rad) + out_dir * math.sin(rad)) * 0.42
+    pm_w = W @ pb_ce.matrix
+    pm_w.translation = pole_w
+    pb_ce.matrix = W.inverted() @ pm_w
+    pb_ce.scale = (1.0, 1.0, 1.0)
+    if keyframe:
+        pb_ce.keyframe_insert(data_path="location", frame=bpy.context.scene.frame_current)
+    return True
+
+
+def _on_forearm_swivel_update(props, context):
+    if _UPDATING_SLIDERS:
+        return
+    rig = get_active_rig(context)
+    if not rig:
+        return
+    auto_k = bool(context.scene.tool_settings.use_keyframe_insert_auto)
+    _apply_forearm_swivel(rig, props.arm_side, props.forearm_swivel, keyframe=auto_k)
+    bpy.context.view_layer.update()
 
 
 # ------------------------------------------------------------------ Operators
@@ -1175,6 +1241,36 @@ class FPHS_OT_BakeExportUE5(bpy.types.Operator):
 
 
 # ------------------------------------------------------------------ Studio Camera, Visual Pose Gallery & Paint-to-Grip Operators
+class FPHS_OT_SetForearmStance(bpy.types.Operator):
+    bl_idname = "fphs.set_forearm_stance"
+    bl_label = "Set Forearm Stance"
+    bl_description = "Swing forearm(s) to Tight, Natural, Wide, or High while keeping wrists & hands locked in place"
+    bl_options = {"REGISTER", "UNDO"}
+
+    angle_deg: bpy.props.FloatProperty(default=25.0)
+    label: bpy.props.StringProperty(default="Natural")
+    apply_both: bpy.props.BoolProperty(default=True)
+
+    def execute(self, context):
+        global _UPDATING_SLIDERS
+        rig = get_active_rig(context)
+        if not rig:
+            return {"CANCELLED"}
+        props = context.scene.fphs
+        auto_k = bool(context.scene.tool_settings.use_keyframe_insert_auto)
+        sides = ("l", "r") if self.apply_both else (props.arm_side,)
+        for s in sides:
+            _apply_forearm_swivel(rig, s, self.angle_deg, keyframe=auto_k)
+        _UPDATING_SLIDERS = True
+        try:
+            props.forearm_swivel = self.angle_deg
+        finally:
+            _UPDATING_SLIDERS = False
+        bpy.context.view_layer.update()
+        props.last_status = f"Forearms -> {self.label} ({int(self.angle_deg)}°)"
+        return {"FINISHED"}
+
+
 class FPHS_OT_SetStudioCamera(bpy.types.Operator):
     bl_idname = "fphs.set_studio_camera"
     bl_label = "Set Studio Camera"
@@ -1484,8 +1580,21 @@ class VIEW3D_PT_FPHS_ControlsPhysics(bpy.types.Panel):
         row = gbox.row(align=True)
         op = row.operator("fphs.select_control", text="L Wrist"); op.bone_name = "CTRL_Hand_L"
         op = row.operator("fphs.select_control", text="R Wrist"); op.bone_name = "CTRL_Hand_R"
+        op = row.operator("fphs.select_control", text="L Elbow"); op.bone_name = "CTRL_Elbow_L"
+        op = row.operator("fphs.select_control", text="R Elbow"); op.bone_name = "CTRL_Elbow_R"
+        row = gbox.row(align=True)
         op = row.operator("fphs.select_control", text="Box"); op.bone_name = "box_l"
         op = row.operator("fphs.select_control", text="Match"); op.bone_name = "match_r"
+
+        # Forearm Stance & Swivel (Moves ONLY forearm while wrist stays locked!)
+        fbox = layout.box()
+        fbox.label(text="Forearm Angle (Wrist Stays Locked)", icon="OUTLINER_OB_ARMATURE")
+        row = fbox.row(align=True)
+        op = row.operator("fphs.set_forearm_stance", text="Tight"); op.angle_deg = -15.0; op.label = "Tight"
+        op = row.operator("fphs.set_forearm_stance", text="Natural"); op.angle_deg = 22.0; op.label = "Natural"
+        op = row.operator("fphs.set_forearm_stance", text="Wide"); op.angle_deg = 52.0; op.label = "Wide"
+        op = row.operator("fphs.set_forearm_stance", text="High"); op.angle_deg = 82.0; op.label = "High"
+        fbox.prop(props, "forearm_swivel", slider=True)
 
         # Clamped Wrist Sliders
         wbox = layout.box()
@@ -1569,6 +1678,7 @@ CLASSES = (
     FPHS_OT_ApplyPose,
     FPHS_OT_SnapThumbPinch,
     FPHS_OT_VerifyTactilePhysics,
+    FPHS_OT_SetForearmStance,
     FPHS_OT_SetStudioCamera,
     FPHS_OT_OrbitStudioCamera,
     FPHS_OT_OpenPoseGallery,
