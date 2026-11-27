@@ -1080,9 +1080,14 @@ _MODEL_CACHE = {}
 
 def get_hand_model(rig, side, force_rebuild=False):
     key = (rig.name, side, len(rig.data.bones))
-    if force_rebuild or key not in _MODEL_CACHE:
-        _MODEL_CACHE[key] = HandModel(rig, side)
-    return _MODEL_CACHE[key]
+    m = _MODEL_CACHE.get(key)
+    if force_rebuild or m is None:
+        m = HandModel(rig, side)
+        _MODEL_CACHE[key] = m
+    else:
+        # Refresh live Blender Object pointer so Ctrl+Z Undo/Redo never leaves a stale StructRNA!
+        m.rig = rig
+    return m
 
 
 def clear_model_cache():
