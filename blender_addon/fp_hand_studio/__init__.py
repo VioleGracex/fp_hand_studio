@@ -615,6 +615,61 @@ def _on_arm_side_change(self, context):
     _sync_sliders_from_rig(self, context)
 
 
+def _apply_forearm_swivel(rig, side, angle_deg, keyframe=False):
+    """Swing ONLY the forearm & elbow around the shoulder->wrist axis while keeping wrist & hand locked in place."""
+    side = side.lower()
+    other = "r" if side == "l" else "l"
+    S = side.upper()
+    pb_u = rig.pose.bones.get(f"upperarm_{side}")
+    pb_uo = rig.pose.bones.get(f"upperarm_{other}")
+    pb_ch = rig.pose.bones.get(f"CTRL_Hand_{S}")
+    pb_ce = rig.pose.bones.get(f"CTRL_Elbow_{S}")
+    if not (pb_u and pb_ch and pb_ce):
+        return False
+    W = rig.matrix_world
+    sh = W @ pb_u.head
+    wr = W @ pb_ch.head
+    axis = wr - sh
+    if axis.length < 1e-4:
+        return False
+    axis.normalize()
+    mid = (sh + wr) * 0.5
+
+    out_raw = (sh - (W @ pb_uo.head)) if pb_uo else Vector((1.0 if side == "l" else -1.0, 0.0, 0.0))
+    out_dir = out_raw - axis * out_raw.dot(axis)
+    if out_dir.length < 1e-4:
+        out_dir = Vector((1.0 if side == "l" else -1.0, 0.0, 0.0))
+    out_dir.normalize()
+
+    down_raw = Vector((0.0, 0.0, -1.0))
+    down_dir = down_raw - axis * down_raw.dot(axis)
+    down_dir = down_dir - out_dir * down_dir.dot(out_dir)
+    if down_dir.length < 1e-4:
+        down_dir = axis.cross(out_dir)
+    down_dir.normalize()
+
+    rad = math.radians(hk.clamp(float(angle_deg), -45.0, 95.0))
+    pole_w = mid + (down_dir * math.cos(rad) + out_dir * math.sin(rad)) * 0.42
+    pm_w = W @ pb_ce.matrix
+    pm_w.translation = pole_w
+    pb_ce.matrix = W.inverted() @ pm_w
+    pb_ce.scale = (1.0, 1.0, 1.0)
+    if keyframe:
+        pb_ce.keyframe_insert(data_path="location", frame=bpy.context.scene.frame_current)
+    return True
+
+
+def _on_forearm_swivel_update(props, context):
+    if _UPDATING_SLIDERS:
+        return
+    rig = get_active_rig(context)
+    if not rig:
+        return
+    auto_k = bool(context.scene.tool_settings.use_keyframe_insert_auto)
+    _apply_forearm_swivel(rig, props.arm_side, props.forearm_swivel, keyframe=auto_k)
+    bpy.context.view_layer.update()
+
+
 # ------------------------------------------------------------------ Properties
 class FPHandStudioProps(bpy.types.PropertyGroup):
     collision_guard: bpy.props.EnumProperty(
@@ -731,62 +786,6 @@ class FPHandStudioProps(bpy.types.PropertyGroup):
         precision=0,
         update=_on_forearm_swivel_update,
     )
-
-
-def _apply_forearm_swivel(rig, side, angle_deg, keyframe=False):
-    """Swing ONLY the forearm & elbow around the shoulder->wrist axis while keeping wrist & hand locked in place."""
-    side = side.lower()
-    other = "r" if side == "l" else "l"
-    S = side.upper()
-    pb_u = rig.pose.bones.get(f"upperarm_{side}")
-    pb_uo = rig.pose.bones.get(f"upperarm_{other}")
-    pb_ch = rig.pose.bones.get(f"CTRL_Hand_{S}")
-    pb_ce = rig.pose.bones.get(f"CTRL_Elbow_{S}")
-    if not (pb_u and pb_ch and pb_ce):
-        return False
-    W = rig.matrix_world
-    sh = W @ pb_u.head
-    wr = W @ pb_ch.head
-    axis = wr - sh
-    if axis.length < 1e-4:
-        return False
-    axis.normalize()
-    mid = (sh + wr) * 0.5
-
-    # Outward direction away from opposite shoulder (works in any rig orientation!)
-    out_raw = (sh - (W @ pb_uo.head)) if pb_uo else Vector((1.0 if side == "l" else -1.0, 0.0, 0.0))
-    out_dir = out_raw - axis * out_raw.dot(axis)
-    if out_dir.length < 1e-4:
-        out_dir = Vector((1.0 if side == "l" else -1.0, 0.0, 0.0))
-    out_dir.normalize()
-
-    down_raw = Vector((0.0, 0.0, -1.0))
-    down_dir = down_raw - axis * down_raw.dot(axis)
-    down_dir = down_dir - out_dir * down_dir.dot(out_dir)
-    if down_dir.length < 1e-4:
-        down_dir = axis.cross(out_dir)
-    down_dir.normalize()
-
-    rad = math.radians(hk.clamp(float(angle_deg), -45.0, 95.0))
-    pole_w = mid + (down_dir * math.cos(rad) + out_dir * math.sin(rad)) * 0.42
-    pm_w = W @ pb_ce.matrix
-    pm_w.translation = pole_w
-    pb_ce.matrix = W.inverted() @ pm_w
-    pb_ce.scale = (1.0, 1.0, 1.0)
-    if keyframe:
-        pb_ce.keyframe_insert(data_path="location", frame=bpy.context.scene.frame_current)
-    return True
-
-
-def _on_forearm_swivel_update(props, context):
-    if _UPDATING_SLIDERS:
-        return
-    rig = get_active_rig(context)
-    if not rig:
-        return
-    auto_k = bool(context.scene.tool_settings.use_keyframe_insert_auto)
-    _apply_forearm_swivel(rig, props.arm_side, props.forearm_swivel, keyframe=auto_k)
-    bpy.context.view_layer.update()
 
 
 # ------------------------------------------------------------------ Operators
