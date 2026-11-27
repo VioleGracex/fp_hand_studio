@@ -1,0 +1,2347 @@
+bl_info = {
+    "name": "FP Hand Studio",
+    "author": "Ouiki / Parsewave Pipeline",
+    "version": (2, 0, 0),
+    "blender": (5, 0, 0),
+    "location": "View3D > Sidebar (N) > FP Hand Studio",
+    "description": "Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard (blocks overlap & guides which finger to move), clamped wrist sliders, Unity gizmos, and 1-click UE5 FBX bake & export.",
+    "category": "Animation",
+}
+
+import bpy
+import blf
+import gpu
+from gpu_extras.batch import batch_for_shader
+import os
+import sys
+import json
+import math
+import socket
+import threading
+import queue
+import tempfile
+from mathutils import Vector, Euler, Matrix, Quaternion
+
+STUDIO_DIR = r"C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio"
+DEFAULT_LIBRARY_PATH = os.path.join(STUDIO_DIR, "hand_poses_library.json")
+
+# Load shared hand_kinematics (local copy inside addon folder OR shared STUDIO_DIR)
+for _p in (os.path.dirname(__file__), STUDIO_DIR):
+    if _p and _p not in sys.path:
+        sys.path.insert(0, _p)
+import hand_kinematics as hk
+import tactile_physics as tp
+import fp_camera_rig as fcam
+import fp_grip_painter as gp
+import render_pose_thumbnails as rthumb
+import bpy.utils.previews
+
+# Global state for Collision Guard, Tactile Vertex HUD, Pose Gallery Previews & Viewport Draw
+_UPDATING_SLIDERS = False
+_GUARD_BUSY = False
+_LAST_SAFE_QUATS = {}    # (rig_name, bone_name) -> Quaternion
+_COLLISION_ALERT = None  # dict or None: {hint, blocker, blocker_bone, point_world, overlap_mm}
+_TACTILE_DOTS = {"touch": [], "clip": []}
+_PREVIEW_COLL = None
+_DRAW_HANDLE_2D = None
+
+
+def _get_pose_icon_id(pose_name):
+    global _PREVIEW_COLL
+    if _PREVIEW_COLL is None:
+        _PREVIEW_COLL = bpy.utils.previews.new()
+    slug = rthumb.pose_slug(pose_name)
+    if slug not in _PREVIEW_COLL:
+        img_path = os.path.join(rthumb.THUMB_DIR, f"{slug}.png")
+        if os.path.isfile(img_path):
+            _PREVIEW_COLL.load(slug, img_path, "IMAGE")
+    return _PREVIEW_COLL[slug].icon_id if slug in _PREVIEW_COLL else 0
+_DRAW_HANDLE_3D = None
+_MCP_PORT = 9877
+_MCP_SERVER_SOCK = None
+_MCP_STOP_EVENT = None
+_MCP_QUEUE = queue.Queue()
+
+
+def get_library_path():
+    scene = getattr(bpy.context, "scene", None)
+    if scene:
+        sp = scene.get("fp_hand_library_path", "")
+        if sp and os.path.exists(sp):
+            return sp
+    if os.path.exists(DEFAULT_LIBRARY_PATH):
+        return DEFAULT_LIBRARY_PATH
+    return os.path.join(os.path.dirname(__file__), "hand_poses_library.json")
+
+
+def load_library():
+    path = get_library_path()
+    if not os.path.exists(path):
+        return {"version": 3, "poses": {}}
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_library(data):
+    path = get_library_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def get_active_rig(context):
+    obj = context.active_object
+    if obj and obj.type == "ARMATURE":
+        return obj
+    for o in context.scene.objects:
+        if o.type == "ARMATURE":
+            return o
+    return None
+
+
+def detect_scheme(rig):
+    return hk.detect_scheme(rig)
+
+
+def measure_hand_frame(rig, scheme, side):
+    m = hk.get_hand_model(rig, side)
+    return m.F_arm, m.S_arm, m.P_arm
+
+
+def _rig_tag(rig):
+    # Identify MakeHuman SK_RuthArmsMH rigs so exact rig_solved overrides engage
+    if "hand_l" in rig.data.bones and "thumb_03_l" in rig.data.bones:
+        return "SK_RuthArmsMH"
+    return None
+
+
+def apply_pose_to_hand(rig, pose_dict, side, blend=1.0, keyframe=False):
+    global _GUARD_BUSY, _COLLISION_ALERT
+    _GUARD_BUSY = True
+    try:
+        scheme = hk.detect_scheme(rig)
+        if not scheme:
+            return False, "No recognized hand bone naming scheme found."
+        m = hk.get_hand_model(rig, side)
+        anat_quats = m.pose_dict_to_anat_quats(pose_dict, rig_tag=_rig_tag(rig))
+        for d in hk.ALL_DIGITS:
+            for idx, dname in enumerate(m.chain[d], start=1):
+                bname, is_ctrl = hk.resolve_digit_bone(rig, scheme, d, idx, side)
+                if not bname:
+                    continue
+                pb = rig.pose.bones[bname]
+                tgt_q = anat_quats[d][idx - 1] if is_ctrl else m.anat_to_deform_quat(dname, anat_quats[d][idx - 1])
+                if blend < 0.999:
+                    cur_q = hk.get_bone_quat(pb)
+                    if cur_q.dot(tgt_q) < 0.0:
+                        tgt_q = -tgt_q
+                    final_q = cur_q.slerp(tgt_q, blend).normalized()
+                else:
+                    final_q = tgt_q
+                hk.set_bone_quat(pb, final_q, keyframe=keyframe)
+                _LAST_SAFE_QUATS[(rig.name, bname)] = final_q.copy()
+        _COLLISION_ALERT = None
+        return True, "OK"
+    finally:
+        _GUARD_BUSY = False
+
+
+def capture_pose_from_hand(rig, side):
+    scheme = hk.detect_scheme(rig)
+    if not scheme:
+        return None
+    m = hk.get_hand_model(rig, side)
+    out = m.capture_pose_from_rig()
+    out["category"] = "Custom"
+    return out
+
+
+def get_control_bones(rig):
+    """Return user-facing control bones (wrists, elbows, props, and digit controls — never hidden offsets)."""
+    out = []
+    ctrl_digits = {hk.ctrl_digit_name(d, i, s) for d in hk.ALL_DIGITS for i in (1, 2, 3) for s in ("l", "r")}
+    has_ctrl_digits = any(n in rig.pose.bones for n in ctrl_digits)
+    for pb in rig.pose.bones:
+        n = pb.name
+        if n.startswith(("CTRL_Wrist_Limit_", "CTRL_Hand_Offset_")) or "_Offset_" in n:
+            continue
+        if n.startswith(("CTRL_Hand_", "CTRL_Elbow_")) or n in ("box_l", "match_r"):
+            out.append(pb)
+        elif has_ctrl_digits and n in ctrl_digits:
+            out.append(pb)
+        elif not has_ctrl_digits and any(n.startswith(p) for p in ("thumb_", "index_", "middle_", "ring_", "pinky_", "f_thumb", "f_index", "f_middle", "f_ring", "f_pinky")):
+            out.append(pb)
+    return out if out else list(rig.pose.bones)
+
+
+def key_all_controls(rig, frame):
+    bones = get_control_bones(rig)
+    for pb in bones:
+        if not all(pb.lock_location):
+            pb.keyframe_insert(data_path="location", frame=frame)
+        if pb.rotation_mode == "QUATERNION":
+            pb.keyframe_insert(data_path="rotation_quaternion", frame=frame)
+        else:
+            pb.keyframe_insert(data_path="rotation_euler", frame=frame)
+    return len(bones)
+
+
+# ------------------------------------------------------------------ Single-Finger Right-Click Presets (9 items)
+# Per-digit biomechanical curves (all strictly inside AAOS hand_limits.py, using CLOSED_ALPHA!)
+FINGER_PRESETS = {
+    "STRAIGHT": {
+        "label": "Straight / Open (0%)",
+        "spread_ref": "rest",
+        "fingers": {"index": (0, 0, 0, 0), "middle": (0, 0, 0, 0), "ring": (0, 0, 0, 0), "pinky": (0, 0, 0, 0)},
+        "thumb": (0.0, 0.0, 0.0, 0.0, 0.0),
+    },
+    "RELAXED": {
+        "label": "Relaxed Curve (25%)",
+        "spread_ref": "closed",
+        "fingers": {"index": (1, 20, 26, 14), "middle": (1, 26, 33, 18), "ring": (2, 32, 41, 22), "pinky": (3, 38, 47, 24)},
+        "thumb": (12.0, 16.0, 16.0, 12.0, 10.0),
+    },
+    "HOLD": {
+        "label": "Hold / Cradle (50%)",
+        "spread_ref": "closed",
+        "fingers": {"index": (0, 42, 48, 26), "middle": (0, 46, 52, 28), "ring": (0, 50, 56, 30), "pinky": (0, 54, 60, 32)},
+        "thumb": (12.0, 24.0, 28.0, 16.0, 14.0),
+    },
+    "PINCH": {
+        "label": "Pinch Arch (Tip-to-Pad)",
+        "spread_ref": "closed",
+        "fingers": {"index": (-3, 42, 54, 42), "middle": (0, 46, 56, 40), "ring": (0, 52, 60, 38), "pinky": (0, 58, 62, 36)},
+        "thumb": (16.0, 22.0, 36.0, 18.0, 26.0),
+        "auto_snap_if_pair": True,
+    },
+    "GRIP": {
+        "label": "Handle Grip (75%)",
+        "spread_ref": "closed",
+        "fingers": {"index": (0, 58, 68, 42), "middle": (0, 62, 72, 46), "ring": (0, 66, 76, 48), "pinky": (0, 70, 78, 50)},
+        "thumb": (18.0, 30.0, 40.0, 24.0, 28.0),
+    },
+    "HOOK": {
+        "label": "Hook Curl (PIP/DIP Ledge)",
+        "spread_ref": "closed",
+        "fingers": {"index": (0, 18, 80, 54), "middle": (0, 20, 82, 56), "ring": (0, 22, 84, 58), "pinky": (0, 24, 84, 58)},
+        "thumb": (6.0, 16.0, 14.0, 10.0, 8.0),
+    },
+    "CLENCH": {
+        "label": "Tight Clench / Fist (95%)",
+        "spread_ref": "closed",
+        "fingers": {"index": (0, 80, 90, 62), "middle": (0, 82, 92, 64), "ring": (0, 84, 92, 66), "pinky": (0, 84, 92, 66)},
+        "thumb": (26.0, 28.0, 42.0, 32.0, 42.0),
+    },
+    "SPREAD_OUT": {
+        "label": "Spread Out (Abduct)",
+        "spread_only": "out",
+    },
+    "SPREAD_IN": {
+        "label": "Close Together (Adduct)",
+        "spread_only": "in",
+    },
+}
+
+
+def detect_selected_fingers(context):
+    found = set()
+    bones = list(context.selected_pose_bones or [])
+    if context.active_pose_bone and context.active_pose_bone not in bones:
+        bones.append(context.active_pose_bone)
+    for pb in bones:
+        low = pb.name.lower()
+        side = hk.side_from_name(pb.name)
+        for fname in hk.ALL_DIGITS:
+            if fname in low:
+                found.add((side, fname))
+                break
+    return sorted(found)
+
+
+def _apply_anat_to_single_digit(rig, m, scheme, side, digit, quats_3, keyframe=False):
+    for idx, dname in enumerate(m.chain[digit], start=1):
+        bname, is_ctrl = hk.resolve_digit_bone(rig, scheme, digit, idx, side)
+        if not bname:
+            continue
+        pb = rig.pose.bones[bname]
+        q = quats_3[idx - 1] if is_ctrl else m.anat_to_deform_quat(dname, quats_3[idx - 1])
+        hk.set_bone_quat(pb, q, keyframe=keyframe)
+        _LAST_SAFE_QUATS[(rig.name, bname)] = q.copy()
+
+
+def apply_preset_to_single_finger(rig, side, fname, preset_key, keyframe=False):
+    global _GUARD_BUSY
+    _GUARD_BUSY = True
+    try:
+        scheme = hk.detect_scheme(rig)
+        if not scheme:
+            return False
+        m = hk.get_hand_model(rig, side)
+        pdata = FINGER_PRESETS.get(preset_key)
+        if not pdata:
+            return False
+
+        if "spread_only" in pdata:
+            mode = pdata["spread_only"]
+            cur = m.capture_pose_from_rig()
+            if fname == "thumb":
+                td = cur["thumb"]
+                if mode == "out":
+                    quats = m.thumb_quats_anat(-22.0, 10.0, 10.0, td["mcp"], td["ip"])
+                else:
+                    quats = m.thumb_quats_anat(10.0, 14.0, 12.0, td["mcp"], td["ip"])
+                _apply_anat_to_single_digit(rig, m, scheme, side, "thumb", quats, keyframe=keyframe)
+            else:
+                fd = cur["fingers"][fname]
+                if mode == "out":
+                    fan = {"index": -14.0, "middle": 0.0, "ring": 12.0, "pinky": 16.0}[fname]
+                    quats = m.finger_quats_anat(fname, fan, fd["mcp"], fd["pip"], fd["dip"], spread_ref="closed")
+                else:
+                    quats = m.finger_quats_anat(fname, 0.0, fd["mcp"], fd["pip"], fd["dip"], spread_ref="closed")
+                _apply_anat_to_single_digit(rig, m, scheme, side, fname, quats, keyframe=keyframe)
+            return True
+
+        if fname == "thumb":
+            quats = m.thumb_quats_anat(*pdata["thumb"])
+            _apply_anat_to_single_digit(rig, m, scheme, side, "thumb", quats, keyframe=keyframe)
+        else:
+            sp, mcp, pip, dip = pdata["fingers"][fname]
+            quats = m.finger_quats_anat(fname, sp, mcp, pip, dip, spread_ref=pdata.get("spread_ref", "closed"))
+            _apply_anat_to_single_digit(rig, m, scheme, side, fname, quats, keyframe=keyframe)
+        return True
+    finally:
+        _GUARD_BUSY = False
+
+
+# ------------------------------------------------------------------ Interactive Collision Guard + 3D/2D Viewport HUD
+def _collect_prop_obbs(rig, side):
+    """Collect world-space OBBs of held props (e.g. Matchbox) for optional Collision Guard."""
+    props_out = []
+    target_bone = "box_l" if side == "l" else "match_r"
+    for obj in bpy.data.objects:
+        if obj.type != "MESH" or obj.hide_viewport:
+            continue
+        if obj.parent == rig and obj.parent_type == "BONE" and obj.parent_bone == target_bone:
+            if "Tray" in obj.name:
+                continue
+            bb = [Vector(c) for c in obj.bound_box]
+            mn = Vector((min(v.x for v in bb), min(v.y for v in bb), min(v.z for v in bb)))
+            mx = Vector((max(v.x for v in bb), max(v.y for v in bb), max(v.z for v in bb)))
+            c_loc = (mn + mx) * 0.5
+            half = ((mx.x - mn.x) * 0.5, (mx.y - mn.y) * 0.5, (mx.z - mn.z) * 0.5)
+            W = obj.matrix_world
+            c_w = W @ c_loc
+            m3 = W.to_3x3()
+            axes = (
+                (m3 @ Vector((1, 0, 0))).normalized(),
+                (m3 @ Vector((0, 1, 0))).normalized(),
+                (m3 @ Vector((0, 0, 1))).normalized(),
+            )
+            label = "Matchbox" if "Matchbox" in obj.name else obj.name
+            props_out.append((label, (c_w, axes, half)))
+    return props_out
+
+
+def _blocker_to_bone_name(rig, scheme, side, blocker_label):
+    low = blocker_label.lower()
+    if low == "matchbox" and "box_l" in rig.pose.bones:
+        return "box_l"
+    if low == "sm_match" and "match_r" in rig.pose.bones:
+        return "match_r"
+    for d in hk.ALL_DIGITS:
+        if low == d:
+            bname, _ = hk.resolve_digit_bone(rig, scheme, d, 1, side)
+            return bname
+    return None
+
+
+def run_collision_guard_step(rig, active_pb, mode="BLOCK", include_props=True):
+    """Testable single-step collision check & SLERP binary-search contact stop.
+    Returns hit dict if collision detected, else None.
+    """
+    global _COLLISION_ALERT
+    scheme = hk.detect_scheme(rig)
+    if not scheme or not active_pb:
+        return None
+    low = active_pb.name.lower()
+    moving_digit = next((d for d in hk.ALL_DIGITS if d in low), None)
+    if not moving_digit:
+        return None
+    side = hk.side_from_name(active_pb.name)
+    m = hk.get_hand_model(rig, side)
+    prop_obbs = _collect_prop_obbs(rig, side) if include_props else []
+
+    fk_now, _ = m.fk_from_live_rig(use_world=True)
+    ov_now, hit_now = m.check_collisions(fk_now, moving_digit=moving_digit, prop_obbs=prop_obbs, margin=0.0003)
+    key = (rig.name, active_pb.name)
+    cur_q = hk.get_bone_quat(active_pb)
+
+    if ov_now <= 0.0003 or hit_now is None:
+        _LAST_SAFE_QUATS[key] = cur_q.copy()
+        _COLLISION_ALERT = None
+        return None
+
+    # Collision detected!
+    blocker_bone = _blocker_to_bone_name(rig, scheme, side, hit_now["blocker"])
+    alert = {
+        "moving": moving_digit.capitalize(),
+        "blocker": hit_now["blocker"],
+        "blocker_bone": blocker_bone,
+        "overlap_mm": hit_now["overlap_mm"],
+        "point_world": hit_now["point"].copy(),
+        "hint": hit_now["hint"],
+    }
+
+    if mode == "BLOCK" and key in _LAST_SAFE_QUATS:
+        safe_q = _LAST_SAFE_QUATS[key]
+        # Only binary-search if the user actually moved away from safe_q
+        if safe_q.rotation_difference(cur_q).angle > 1e-4:
+            # Verify safe_q itself is still clear (otherwise hold safe_q)
+            q_a = safe_q.copy()
+            q_b = cur_q.copy()
+            if q_a.dot(q_b) < 0.0:
+                q_b = -q_b
+            lo, hi = 0.0, 1.0
+            best_q = q_a
+            for _ in range(6):
+                mid = 0.5 * (lo + hi)
+                q_try = q_a.slerp(q_b, mid).normalized()
+                hk.set_bone_quat(active_pb, q_try, keyframe=False)
+                fk_try, _ = m.fk_from_live_rig(use_world=True)
+                ov_try, _ = m.check_collisions(fk_try, moving_digit=moving_digit, prop_obbs=prop_obbs, margin=0.0003)
+                if ov_try <= 0.0003:
+                    lo = mid
+                    best_q = q_try
+                else:
+                    hi = mid
+            hk.set_bone_quat(active_pb, best_q, keyframe=False)
+            _LAST_SAFE_QUATS[key] = best_q.copy()
+
+    _COLLISION_ALERT = alert
+    return alert
+
+
+def _on_depsgraph_update(scene, depsgraph):
+    global _GUARD_BUSY
+    if _GUARD_BUSY or not hasattr(scene, "fphs"):
+        return
+    props = scene.fphs
+    if props.collision_guard == "OFF":
+        return
+    ctx = bpy.context
+    if not ctx or ctx.mode != "POSE":
+        return
+    scr = getattr(ctx, "screen", None)
+    if scr and scr.is_animation_playing:
+        return
+    rig = get_active_rig(ctx)
+    active_pb = ctx.active_pose_bone
+    if not rig or not active_pb:
+        return
+    _GUARD_BUSY = True
+    try:
+        alert = run_collision_guard_step(rig, active_pb, mode=props.collision_guard, include_props=props.guard_props)
+        if alert:
+            props.last_status = alert["hint"]
+    finally:
+        _GUARD_BUSY = False
+
+
+def _draw_collision_hud_2d():
+    if not _COLLISION_ALERT:
+        return
+    ctx = bpy.context
+    if not ctx or not hasattr(ctx.scene, "fphs") or ctx.scene.fphs.collision_guard == "OFF":
+        return
+    reg = ctx.region
+    if not reg:
+        return
+    text = _COLLISION_ALERT["hint"]
+    font_id = 0
+    blf.size(font_id, 18)
+    tw, th = blf.dimensions(font_id, text)
+    pad_x, pad_y = 18, 10
+    cx = reg.width * 0.5
+    top_y = reg.height - 54
+    x0, y0 = cx - tw * 0.5 - pad_x, top_y - pad_y
+    x1, y1 = cx + tw * 0.5 + pad_x, top_y + th + pad_y
+
+    # Semi-transparent dark amber/red toast banner
+    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    verts = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    indices = ((0, 1, 2), (0, 2, 3))
+    gpu.state.blend_set("ALPHA")
+    batch = batch_for_shader(shader, "TRIS", {"pos": verts}, indices=indices)
+    shader.bind()
+    shader.uniform_float("color", (0.14, 0.05, 0.04, 0.88))
+    batch.draw(shader)
+    # Crisp amber border
+    border = ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))
+    b_batch = batch_for_shader(shader, "LINE_STRIP", {"pos": border})
+    shader.uniform_float("color", (1.0, 0.55, 0.15, 0.95))
+    b_batch.draw(shader)
+    gpu.state.blend_set("NONE")
+
+    blf.position(font_id, cx - tw * 0.5, top_y, 0)
+    blf.color(font_id, 1.0, 0.88, 0.55, 1.0)
+    blf.draw(font_id, text)
+
+
+def _draw_collision_marker_3d():
+    ctx = bpy.context
+    if not ctx or not hasattr(ctx.scene, "fphs"):
+        return
+    props = ctx.scene.fphs
+    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    gpu.state.blend_set("ALPHA")
+    gpu.state.depth_test_set("NONE")
+
+    # 1. Tactile Inner-Surface Vertex Dots (Green = clean volar touch, Red = mesh clipping / env collision)
+    if getattr(props, "show_tactile_dots", True):
+        touch_pts = _TACTILE_DOTS.get("touch") or []
+        clip_pts = _TACTILE_DOTS.get("clip") or []
+        if touch_pts or clip_pts:
+            gpu.state.point_size_set(6.5)
+            shader.bind()
+            if touch_pts:
+                shader.uniform_float("color", (0.15, 0.95, 0.42, 0.92))
+                batch = batch_for_shader(shader, "POINTS", {"pos": [Vector(p) for p in touch_pts]})
+                batch.draw(shader)
+            if clip_pts:
+                shader.uniform_float("color", (1.0, 0.18, 0.15, 0.95))
+                batch = batch_for_shader(shader, "POINTS", {"pos": [Vector(p) for p in clip_pts]})
+                batch.draw(shader)
+            gpu.state.point_size_set(1.0)
+
+    # 2. Collision Guard Crosshair Ring
+    if _COLLISION_ALERT and props.collision_guard != "OFF":
+        pt = _COLLISION_ALERT["point_world"]
+        r = 0.008
+        ring_xy = [pt + Vector((r * math.cos(a), r * math.sin(a), 0.0)) for a in [i * math.pi / 8 for i in range(17)]]
+        ring_xz = [pt + Vector((r * math.cos(a), 0.0, r * math.sin(a))) for a in [i * math.pi / 8 for i in range(17)]]
+        ring_yz = [pt + Vector((0.0, r * math.cos(a), r * math.sin(a))) for a in [i * math.pi / 8 for i in range(17)]]
+        gpu.state.line_width_set(2.5)
+        shader.bind()
+        shader.uniform_float("color", (1.0, 0.25, 0.12, 0.95))
+        for ring in (ring_xy, ring_xz, ring_yz):
+            batch = batch_for_shader(shader, "LINE_STRIP", {"pos": ring})
+            batch.draw(shader)
+        gpu.state.line_width_set(1.0)
+
+    gpu.state.depth_test_set("LESS_EQUAL")
+    gpu.state.blend_set("NONE")
+
+    # 3. Painted Paint-to-Grip Surface Zones (color-coded per hand surface)
+    gp.draw_painted_zones_3d()
+
+
+# ------------------------------------------------------------------ Wrist Sliders
+def _wrist_signs_and_straight(rig, side):
+    S_UP = side.upper()
+    la_name = f"lowerarm_{side}"
+    wl_name = f"CTRL_Wrist_Limit_{S_UP}"
+    if la_name not in rig.pose.bones or wl_name not in rig.pose.bones:
+        return None
+    m = hk.get_hand_model(rig, side)
+    wl_rest = rig.data.bones[wl_name].matrix_local
+    la_rest = rig.data.bones[la_name].matrix_local
+    wl_m3 = wl_rest.to_3x3()
+    wl_x = (wl_m3 @ Vector((1, 0, 0))).normalized()
+    wl_y = (wl_m3 @ Vector((0, 1, 0))).normalized()
+    wl_z = (wl_m3 @ Vector((0, 0, 1))).normalized()
+    sx = 1.0 if wl_x.dot(wl_y.cross(m.P_arm)) >= 0.0 else -1.0
+    sz = 1.0 if wl_z.dot(wl_y.cross(-m.S_arm)) >= 0.0 else -1.0
+    m_straight = rig.pose.bones[la_name].matrix @ (la_rest.inverted() @ wl_rest)
+    return sx, sz, m_straight
+
+
+def _apply_wrist_sliders(self, context):
+    global _UPDATING_SLIDERS, _GUARD_BUSY
+    if _UPDATING_SLIDERS:
+        return
+    rig = get_active_rig(context)
+    if not rig:
+        return
+    side = self.arm_side
+    ch_name = f"CTRL_Hand_{side.upper()}"
+    if ch_name not in rig.pose.bones:
+        return
+    info = _wrist_signs_and_straight(rig, side)
+    if not info:
+        return
+    sx, sz, m_straight = info
+    flex = math.radians(self.wrist_flex) * sx
+    roll = math.radians(self.wrist_roll)
+    wave = math.radians(self.wrist_wave) * sz
+    rot_local = Euler((flex, roll, wave), "XYZ").to_matrix().to_4x4()
+    m_target = m_straight @ rot_local
+    pb_ch = rig.pose.bones[ch_name]
+    cur_pos = pb_ch.matrix.translation.copy()
+    m_new = m_target.to_3x3().to_4x4()
+    m_new.translation = cur_pos
+    _GUARD_BUSY = True
+    try:
+        pb_ch.matrix = m_new
+        pb_ch.scale = (1.0, 1.0, 1.0)
+        if context.scene.tool_settings.use_keyframe_insert_auto:
+            dp = "rotation_quaternion" if pb_ch.rotation_mode == "QUATERNION" else "rotation_euler"
+            pb_ch.keyframe_insert(data_path=dp)
+    finally:
+        _GUARD_BUSY = False
+
+
+def _sync_sliders_from_rig(props, context):
+    global _UPDATING_SLIDERS
+    rig = get_active_rig(context)
+    if not rig:
+        return
+    side = props.arm_side
+    wl_name = f"CTRL_Wrist_Limit_{side.upper()}"
+    info = _wrist_signs_and_straight(rig, side)
+    if not info or wl_name not in rig.pose.bones:
+        return
+    sx, sz, m_straight = info
+    rel = (m_straight.inverted() @ rig.pose.bones[wl_name].matrix).to_euler("XYZ")
+    _UPDATING_SLIDERS = True
+    try:
+        props.wrist_flex = hk.clamp(math.degrees(rel.x) * sx, -55.0, 70.0)
+        props.wrist_roll = hk.clamp(math.degrees(rel.y), -85.0, 85.0)
+        props.wrist_wave = hk.clamp(math.degrees(rel.z) * sz, -30.0, 20.0)
+    finally:
+        _UPDATING_SLIDERS = False
+
+
+def _on_arm_side_change(self, context):
+    _sync_sliders_from_rig(self, context)
+
+
+# ------------------------------------------------------------------ Properties
+class FPHandStudioProps(bpy.types.PropertyGroup):
+    collision_guard: bpy.props.EnumProperty(
+        name="Collision Guard",
+        description="Prevent manual finger movement from overlapping other fingers, palm, or held props",
+        items=[
+            ("BLOCK", "Block & Warn", "Stop finger smoothly at 0.0 mm skin contact and show which blocker to move"),
+            ("WARN", "Warn Only", "Allow pass-through while displaying the collision point and warning"),
+            ("OFF", "Off", "Disable live collision checks"),
+        ],
+        default="BLOCK",
+    )
+    guard_props: bpy.props.BoolProperty(
+        name="Include Props",
+        description="Also block fingers from passing through held props (e.g. Matchbox)",
+        default=True,
+    )
+    snap_finger: bpy.props.EnumProperty(
+        name="Pinch Target",
+        items=[("index", "Index", ""), ("middle", "Middle", ""), ("ring", "Ring", ""), ("pinky", "Pinky", "")],
+        default="index",
+    )
+    snap_gap_mm: bpy.props.FloatProperty(
+        name="Gap (mm)",
+        description="Skin-to-skin distance (0.3 mm = bare kiss, 2.5 mm = matchstick)",
+        default=0.3,
+        min=0.0,
+        max=15.0,
+        precision=1,
+    )
+    pinch_strength: bpy.props.FloatProperty(
+        name="Pinch Strength",
+        description="Grip pressure (0.0 = feather touch, 0.55 = standard hold, 1.0 = firm compressed pinch)",
+        default=0.55,
+        min=0.0,
+        max=1.0,
+        subtype="FACTOR",
+    )
+    show_tactile_dots: bpy.props.BoolProperty(
+        name="Show Tactile Dots",
+        description="Highlight inner-surface touching vertices (green) and clipping/env collisions (red) in 3D view",
+        default=True,
+    )
+    paint_side: bpy.props.EnumProperty(
+        name="Paint Side",
+        items=[("l", "Left", "Left hand"), ("r", "Right", "Right hand")],
+        default="r",
+    )
+    paint_surface: bpy.props.EnumProperty(
+        name="Hand Surface",
+        description="Which inner hand surface should grip the painted zone on the item",
+        items=[
+            ("thumb", "Thumb Pad", "Inner volar pad of Thumb (Orange)"),
+            ("index", "Index Pad", "Inner volar pad of Index (Red)"),
+            ("middle", "Middle Pad", "Inner volar pad of Middle (Green)"),
+            ("ring", "Ring Pad", "Inner volar pad of Ring (Blue)"),
+            ("pinky", "Pinky Pad", "Inner volar pad of Pinky (Purple)"),
+            ("palm", "Palm", "Inner Palm surface (Cyan)"),
+        ],
+        default="thumb",
+    )
+    paint_prop: bpy.props.StringProperty(
+        name="Target Item",
+        description="Last painted prop object name",
+        default="",
+    )
+    arm_side: bpy.props.EnumProperty(
+        name="Arm Side",
+        items=[("l", "Left Arm", "Control Left wrist & arm"), ("r", "Right Arm", "Control Right wrist & arm")],
+        default="r",
+        update=_on_arm_side_change,
+    )
+    wrist_flex: bpy.props.FloatProperty(
+        name="Wrist Flex / Ext", default=0.0, min=-55.0, max=70.0, step=100, precision=1, update=_apply_wrist_sliders
+    )
+    wrist_roll: bpy.props.FloatProperty(
+        name="Forearm Roll", default=0.0, min=-85.0, max=85.0, step=100, precision=1, update=_apply_wrist_sliders
+    )
+    wrist_wave: bpy.props.FloatProperty(
+        name="Wrist Wave", default=0.0, min=-30.0, max=20.0, step=100, precision=1, update=_apply_wrist_sliders
+    )
+    pose_category: bpy.props.EnumProperty(
+        name="Category",
+        items=[
+            ("ALL", "All (20)", "Show all presets"),
+            ("Base", "Base", "Open & relaxed poses"),
+            ("Precision", "Pinch", "Pinch & fine precision grips"),
+            ("Hold", "Hold", "Box, cylinder, weapon, prop grips"),
+            ("Action", "Action", "Fist, hook, reach"),
+            ("Gesture", "Gesture", "Point, push/spread"),
+            ("Custom", "Custom", "Your saved poses"),
+        ],
+        default="ALL",
+    )
+    side: bpy.props.EnumProperty(
+        name="Side",
+        items=[("l", "Left", ""), ("r", "Right", ""), ("both", "Both", "")],
+        default="both",
+    )
+    blend: bpy.props.FloatProperty(
+        name="Blend", default=1.0, min=0.05, max=1.0, subtype="FACTOR"
+    )
+    beat_step: bpy.props.IntProperty(name="Beat Step", default=6, min=1, max=30)
+    new_pose_name: bpy.props.StringProperty(name="Pose Name", default="My Custom Grip")
+    save_side: bpy.props.EnumProperty(name="From Hand", items=[("l", "Left", ""), ("r", "Right", "")], default="r")
+    last_status: bpy.props.StringProperty(default="Ready")
+
+
+# ------------------------------------------------------------------ Operators
+class FPHS_OT_ApplyPose(bpy.types.Operator):
+    bl_idname = "fphs.apply_pose"
+    bl_label = "Apply Hand Pose"
+    bl_options = {"REGISTER", "UNDO"}
+
+    pose_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        rig = get_active_rig(context)
+        if not rig:
+            self.report({"WARNING"}, "No armature found.")
+            return {"CANCELLED"}
+        lib = load_library()
+        pose = lib.get("poses", {}).get(self.pose_name)
+        if not pose:
+            self.report({"WARNING"}, f"Pose '{self.pose_name}' not found.")
+            return {"CANCELLED"}
+        props = context.scene.fphs
+        sides = ("l", "r") if props.side == "both" else (props.side,)
+        auto_k = context.scene.tool_settings.use_keyframe_insert_auto
+        for s in sides:
+            ok, msg = apply_pose_to_hand(rig, pose, s, blend=props.blend, keyframe=auto_k)
+            if not ok:
+                self.report({"WARNING"}, msg)
+                return {"CANCELLED"}
+        props.last_status = f"Applied '{self.pose_name}' ({props.side.upper()})"
+        return {"FINISHED"}
+
+
+class FPHS_OT_SnapThumbPinch(bpy.types.Operator):
+    bl_idname = "fphs.snap_thumb_pinch"
+    bl_label = "Snap Thumb to Pinch"
+    bl_description = "Solve thumb pad cleanly onto the selected fingertip pad with 0.0 mm overlap"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        global _GUARD_BUSY, _COLLISION_ALERT
+        rig = get_active_rig(context)
+        if not rig:
+            return {"CANCELLED"}
+        props = context.scene.fphs
+        scheme = hk.detect_scheme(rig)
+        sides = ("l", "r") if props.side == "both" else (props.side,)
+        auto_k = context.scene.tool_settings.use_keyframe_insert_auto
+        gap_m = props.snap_gap_mm * 0.001
+        tgt_f = props.snap_finger
+
+        _GUARD_BUSY = True
+        try:
+            msgs = []
+            for s in sides:
+                m = hk.get_hand_model(rig, s)
+                fk_live, anat_q = m.fk_from_live_rig(use_world=False)
+                ih, it, ir, _ = fk_live["segments"][tgt_f][2]
+                iy = (it - ih).normalized()
+                # Distal fingertip dome normal
+                w_y = 0.55 if gap_m < 0.0015 else 0.40
+                w_p = math.sqrt(max(0.01, 1.0 - w_y * w_y))
+                i_n = (fk_live["pad_n"][tgt_f] * w_p + iy * w_y).normalized()
+                frac = 0.82 if gap_m < 0.0015 else 0.74
+                i_p = ih + iy * (m.tip_len[tgt_f] * frac) + i_n * (m.pad_r[tgt_f] * 0.94)
+                tgt_p = i_p + i_n * gap_m
+
+                hand_m = rig.pose.bones[m.hand_bone].matrix.copy()
+                tp, met = m.solve_thumb_to_target(tgt_p, -i_n, anat_q, hand_matrix=hand_m, ignore_digits=(tgt_f,), iters=45)
+                t_quats = m.thumb_quats_anat(tp["palmar_abd"], tp["opp_adduct"], tp["pronation_roll"], tp["mcp"], tp["ip"])
+                _apply_anat_to_single_digit(rig, m, scheme, s, "thumb", t_quats, keyframe=auto_k)
+                msgs.append(f"{s.upper()}:{met['gap_mm']:.1f}mm")
+            _COLLISION_ALERT = None
+            props.last_status = f"Snapped Thumb -> {tgt_f.capitalize()} ({', '.join(msgs)})"
+        finally:
+            _GUARD_BUSY = False
+        return {"FINISHED"}
+
+
+class FPHS_OT_SelectBlocker(bpy.types.Operator):
+    bl_idname = "fphs.select_blocker"
+    bl_label = "Select Blocking Finger"
+    bl_description = "Jump straight to selecting the finger or prop blocking your movement so you can move it out of the way"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        global _COLLISION_ALERT
+        if not _COLLISION_ALERT or not _COLLISION_ALERT.get("blocker_bone"):
+            return {"CANCELLED"}
+        rig = get_active_rig(context)
+        bname = _COLLISION_ALERT["blocker_bone"]
+        if not rig or bname not in rig.pose.bones:
+            return {"CANCELLED"}
+        bpy.ops.pose.select_all(action="DESELECT")
+        rig.pose.bones[bname].select = True
+        rig.data.bones.active = rig.data.bones[bname]
+        context.scene.fphs.last_status = f"Selected blocker: {bname} — move it clear!"
+        _COLLISION_ALERT = None
+        return {"FINISHED"}
+
+
+class FPHS_OT_SaveCustomPose(bpy.types.Operator):
+    bl_idname = "fphs.save_custom_pose"
+    bl_label = "Save Current Hand Pose"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        rig = get_active_rig(context)
+        props = context.scene.fphs
+        name = props.new_pose_name.strip()
+        if not rig or not name:
+            return {"CANCELLED"}
+        captured = capture_pose_from_hand(rig, props.save_side)
+        if not captured:
+            return {"CANCELLED"}
+        lib = load_library()
+        lib.setdefault("poses", {})[name] = captured
+        save_library(lib)
+        props.last_status = f"Saved '{name}' to shared library!"
+        self.report({"INFO"}, f"Saved '{name}' to {get_library_path()}")
+        return {"FINISHED"}
+
+
+class FPHS_OT_MirrorHand(bpy.types.Operator):
+    bl_idname = "fphs.mirror_hand"
+    bl_label = "Mirror Hand Pose"
+    bl_options = {"REGISTER", "UNDO"}
+
+    direction: bpy.props.EnumProperty(items=[("l2r", "L -> R", ""), ("r2l", "R -> L", "")])
+
+    def execute(self, context):
+        rig = get_active_rig(context)
+        if not rig:
+            return {"CANCELLED"}
+        src, dst = ("l", "r") if self.direction == "l2r" else ("r", "l")
+        pose = capture_pose_from_hand(rig, src)
+        if not pose:
+            return {"CANCELLED"}
+        apply_pose_to_hand(rig, pose, dst, blend=1.0, keyframe=context.scene.tool_settings.use_keyframe_insert_auto)
+        context.scene.fphs.last_status = f"Mirrored {src.upper()} -> {dst.upper()}"
+        return {"FINISHED"}
+
+
+class FPHS_OT_SaveKeyAll(bpy.types.Operator):
+    bl_idname = "fphs.save_key_all"
+    bl_label = "Save Key (All Controls)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        rig = get_active_rig(context)
+        if not rig:
+            return {"CANCELLED"}
+        f = context.scene.frame_current
+        n = key_all_controls(rig, f)
+        context.scene.fphs.last_status = f"Saved key at Frame {f} ({n} controls)"
+        self.report({"INFO"}, f"Saved keyframe at Frame {f} ({n} controls)")
+        return {"FINISHED"}
+
+
+class FPHS_OT_StepBeat(bpy.types.Operator):
+    bl_idname = "fphs.step_beat"
+    bl_label = "Step Beat"
+    bl_options = {"REGISTER", "UNDO"}
+
+    delta: bpy.props.IntProperty(default=1)
+    copy_pose: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context):
+        global _GUARD_BUSY
+        rig = get_active_rig(context)
+        scene = context.scene
+        step = scene.fphs.beat_step * self.delta
+        _GUARD_BUSY = True
+        try:
+            if self.copy_pose and rig:
+                key_all_controls(rig, scene.frame_current)
+                snap = {
+                    pb.name: (pb.location.copy(), hk.get_bone_quat(pb))
+                    for pb in get_control_bones(rig)
+                }
+                new_f = max(1, scene.frame_current + step)
+                if new_f > scene.frame_end:
+                    scene.frame_end = new_f
+                scene.frame_set(new_f)
+                for bname, (loc, quat) in snap.items():
+                    pb = rig.pose.bones[bname]
+                    if not all(pb.lock_location):
+                        pb.location = loc
+                    hk.set_bone_quat(pb, quat, keyframe=False)
+                key_all_controls(rig, new_f)
+                scene.fphs.last_status = f"Copied pose -> Frame {new_f}"
+            else:
+                new_f = max(1, scene.frame_current + step)
+                scene.frame_set(new_f)
+                scene.fphs.last_status = f"Frame {new_f}"
+        finally:
+            _GUARD_BUSY = False
+        return {"FINISHED"}
+
+
+class FPHS_OT_SetGizmoMode(bpy.types.Operator):
+    bl_idname = "fphs.set_gizmo_mode"
+    bl_label = "Set Unity Gizmo Mode"
+    bl_options = {"REGISTER"}
+
+    mode: bpy.props.EnumProperty(items=[("MOVE", "Move", ""), ("ROTATE", "Rotate", ""), ("BOTH", "Both", "")])
+
+    def execute(self, context):
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                sp = area.spaces.active
+                sp.show_gizmo = True
+                sp.show_gizmo_object_translate = self.mode in ("MOVE", "BOTH")
+                sp.show_gizmo_object_rotate = self.mode in ("ROTATE", "BOTH")
+                sp.show_gizmo_object_scale = False
+        context.scene.transform_orientation_slots[0].type = "LOCAL"
+        context.scene.fphs.last_status = f"Gizmo: {self.mode} (Local)"
+        return {"FINISHED"}
+
+
+class FPHS_OT_SelectControl(bpy.types.Operator):
+    bl_idname = "fphs.select_control"
+    bl_label = "Select Control Bone"
+    bl_options = {"REGISTER", "UNDO"}
+
+    bone_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        rig = get_active_rig(context)
+        if not rig or self.bone_name not in rig.pose.bones:
+            return {"CANCELLED"}
+        if context.mode != "POSE":
+            bpy.ops.object.select_all(action="DESELECT")
+            rig.select_set(True)
+            context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="POSE")
+        bpy.ops.pose.select_all(action="DESELECT")
+        rig.pose.bones[self.bone_name].select = True
+        rig.data.bones.active = rig.data.bones[self.bone_name]
+        context.scene.fphs.last_status = f"Selected: {self.bone_name}"
+        return {"FINISHED"}
+
+
+class FPHS_OT_ResetWristStraight(bpy.types.Operator):
+    bl_idname = "fphs.reset_wrist_straight"
+    bl_label = "Reset Wrist Straight"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        props = context.scene.fphs
+        global _UPDATING_SLIDERS
+        _UPDATING_SLIDERS = True
+        try:
+            props.wrist_flex = 0.0
+            props.wrist_roll = 0.0
+            props.wrist_wave = 0.0
+        finally:
+            _UPDATING_SLIDERS = False
+        _apply_wrist_sliders(props, context)
+        props.last_status = f"Reset {props.arm_side.upper()} wrist straight"
+        return {"FINISHED"}
+
+
+class FPHS_OT_ResetArmFull(bpy.types.Operator):
+    bl_idname = "fphs.reset_arm_full"
+    bl_label = "Reset Straight Hand & Open Fingers"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        rig = get_active_rig(context)
+        props = context.scene.fphs
+        if not rig:
+            return {"CANCELLED"}
+        bpy.ops.fphs.reset_wrist_straight()
+        lib = load_library().get("poses", {})
+        if "Open Palm (Flat)" in lib:
+            apply_pose_to_hand(rig, lib["Open Palm (Flat)"], props.arm_side, blend=1.0, keyframe=context.scene.tool_settings.use_keyframe_insert_auto)
+        props.last_status = f"Reset {props.arm_side.upper()} wrist + open fingers"
+        return {"FINISHED"}
+
+
+class FPHS_OT_SyncSliders(bpy.types.Operator):
+    bl_idname = "fphs.sync_sliders"
+    bl_label = "Sync Sliders"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        _sync_sliders_from_rig(context.scene.fphs, context)
+        context.scene.fphs.last_status = "Synced sliders from rig"
+        return {"FINISHED"}
+
+
+class FPHS_OT_ApplyFingerPreset(bpy.types.Operator):
+    bl_idname = "fphs.apply_finger_preset"
+    bl_label = "Apply Finger Preset"
+    bl_options = {"REGISTER", "UNDO"}
+
+    preset: bpy.props.StringProperty()
+
+    def execute(self, context):
+        rig = get_active_rig(context)
+        if not rig:
+            return {"CANCELLED"}
+        targets = detect_selected_fingers(context)
+        if not targets:
+            self.report({"WARNING"}, "Select at least one finger or thumb bone first.")
+            return {"CANCELLED"}
+        auto_k = context.scene.tool_settings.use_keyframe_insert_auto
+        for side, fname in targets:
+            apply_preset_to_single_finger(rig, side, fname, self.preset, keyframe=auto_k)
+
+        # If user selected BOTH thumb + index and clicked PINCH, auto-snap thumb pad cleanly onto index pad!
+        if self.preset == "PINCH":
+            for s in ("l", "r"):
+                if (s, "thumb") in targets and (s, "index") in targets:
+                    old_side, old_f, old_g = context.scene.fphs.side, context.scene.fphs.snap_finger, context.scene.fphs.snap_gap_mm
+                    context.scene.fphs.side = s
+                    context.scene.fphs.snap_finger = "index"
+                    context.scene.fphs.snap_gap_mm = 0.3
+                    bpy.ops.fphs.snap_thumb_pinch()
+                    context.scene.fphs.side, context.scene.fphs.snap_finger, context.scene.fphs.snap_gap_mm = old_side, old_f, old_g
+
+        label = FINGER_PRESETS[self.preset]["label"]
+        names = ", ".join(f"{f}_{s}" for s, f in targets)
+        context.scene.fphs.last_status = f"{label} -> {names}"
+        return {"FINISHED"}
+
+
+class VIEW3D_MT_FPHSFingerPresets(bpy.types.Menu):
+    bl_label = "Finger Presets (FP Hand Studio)"
+    bl_idname = "VIEW3D_MT_fphs_finger_presets"
+
+    def draw(self, context):
+        layout = self.layout
+        for key, pdata in FINGER_PRESETS.items():
+            op = layout.operator("fphs.apply_finger_preset", text=pdata["label"])
+            op.preset = key
+
+
+def _draw_pose_context_menu(self, context):
+    if detect_selected_fingers(context):
+        layout = self.layout
+        layout.menu("VIEW3D_MT_fphs_finger_presets", icon="VIEW_PAN")
+        layout.separator()
+
+
+class FPHS_OT_BakeExportUE5(bpy.types.Operator):
+    bl_idname = "fphs.bake_export_ue5"
+    bl_label = "Bake & Export to UE5 FBX"
+    bl_options = {"REGISTER"}
+
+    export_all: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context):
+        global _GUARD_BUSY
+        rig = get_active_rig(context)
+        scene = context.scene
+        out_dir = scene.get("fp_export_dir", "")
+        if not rig or not out_dir:
+            self.report({"WARNING"}, "Set scene['fp_export_dir'] (created automatically by fp_rig_builder.py).")
+            return {"CANCELLED"}
+        os.makedirs(out_dir, exist_ok=True)
+
+        _GUARD_BUSY = True
+        try:
+            if context.mode != "OBJECT":
+                bpy.ops.object.mode_set(mode="OBJECT")
+            if self.export_all:
+                acts = [a for a in bpy.data.actions if a.name.startswith(("A_", "Base_Hold_Edit"))]
+            else:
+                acts = [rig.animation_data.action] if (rig.animation_data and rig.animation_data.action) else []
+            if not acts:
+                self.report({"WARNING"}, "No active action to export.")
+                return {"CANCELLED"}
+
+            exported = []
+            orig_act = rig.animation_data.action if rig.animation_data else None
+            orig_start, orig_end = scene.frame_start, scene.frame_end
+
+            for act in acts:
+                tmp_rig = rig.copy()
+                tmp_rig.data = rig.data.copy()
+                tmp_rig.name = rig.name + "_BakeTmp"
+                scene.collection.objects.link(tmp_rig)
+                if not tmp_rig.animation_data:
+                    tmp_rig.animation_data_create()
+                tmp_rig.animation_data.action = act
+                if hasattr(tmp_rig.animation_data, "action_slot") and act.slots:
+                    tmp_rig.animation_data.action_slot = act.slots[0]
+
+                f0 = int(round(act.frame_range[0]))
+                f1 = max(f0, int(round(act.frame_range[1])))
+                scene.frame_start, scene.frame_end = f0, f1
+
+                bpy.ops.object.select_all(action="DESELECT")
+                tmp_rig.select_set(True)
+                context.view_layer.objects.active = tmp_rig
+                bpy.ops.object.mode_set(mode="POSE")
+                bpy.ops.pose.select_all(action="DESELECT")
+                for pb in tmp_rig.pose.bones:
+                    if not pb.name.startswith("CTRL_"):
+                        pb.select = True
+                bpy.ops.nla.bake(
+                    frame_start=f0,
+                    frame_end=f1,
+                    only_selected=True,
+                    visual_keying=True,
+                    clear_constraints=True,
+                    bake_types={"POSE"},
+                )
+                bpy.ops.object.mode_set(mode="EDIT")
+                for eb in list(tmp_rig.data.edit_bones):
+                    if eb.name.startswith("CTRL_"):
+                        tmp_rig.data.edit_bones.remove(eb)
+                bpy.ops.object.mode_set(mode="OBJECT")
+
+                out_path = os.path.join(out_dir, f"{act.name}.fbx")
+                bpy.ops.object.select_all(action="DESELECT")
+                tmp_rig.select_set(True)
+                context.view_layer.objects.active = tmp_rig
+                bpy.ops.export_scene.fbx(
+                    filepath=out_path,
+                    use_selection=True,
+                    add_leaf_bones=False,
+                    bake_anim=True,
+                    bake_anim_use_all_actions=False,
+                    bake_anim_use_nla_strips=False,
+                    bake_anim_force_startend_keying=True,
+                    bake_anim_simplify_factor=0.0,
+                )
+                exported.append(out_path)
+
+                baked_act = tmp_rig.animation_data.action if tmp_rig.animation_data else None
+                arm_data = tmp_rig.data
+                bpy.data.objects.remove(tmp_rig, do_unlink=True)
+                bpy.data.armatures.remove(arm_data, do_unlink=True)
+                if baked_act and baked_act != act and baked_act.users == 0:
+                    bpy.data.actions.remove(baked_act)
+
+            scene.frame_start, scene.frame_end = orig_start, orig_end
+            bpy.ops.object.select_all(action="DESELECT")
+            rig.select_set(True)
+            context.view_layer.objects.active = rig
+            if orig_act and rig.animation_data:
+                rig.animation_data.action = orig_act
+                if hasattr(rig.animation_data, "action_slot") and orig_act.slots:
+                    rig.animation_data.action_slot = orig_act.slots[0]
+            bpy.ops.object.mode_set(mode="POSE")
+            scene.fphs.last_status = f"Exported {len(exported)} UE5 FBX clip(s)!"
+        finally:
+            _GUARD_BUSY = False
+        return {"FINISHED"}
+
+
+# ------------------------------------------------------------------ Studio Camera, Visual Pose Gallery & Paint-to-Grip Operators
+class FPHS_OT_SetStudioCamera(bpy.types.Operator):
+    bl_idname = "fphs.set_studio_camera"
+    bl_label = "Set Studio Camera"
+    bl_description = "Switch 3D viewport instantly to a studio angle (FP, Front, Back, Left, Right, Top, Bottom, 3/4, Focus)"
+    view_id: bpy.props.StringProperty(default="fp")
+
+    def execute(self, context):
+        rig = get_active_rig(context)
+        fcam.set_studio_view(context, self.view_id, rig=rig)
+        context.scene.fphs.last_status = f"Camera -> {self.view_id.upper()}"
+        return {"FINISHED"}
+
+
+class FPHS_OT_OrbitStudioCamera(bpy.types.Operator):
+    bl_idname = "fphs.orbit_studio_camera"
+    bl_label = "Orbit / Zoom Studio Camera"
+    yaw_deg: bpy.props.FloatProperty(default=0.0)
+    pitch_deg: bpy.props.FloatProperty(default=0.0)
+    zoom_factor: bpy.props.FloatProperty(default=1.0)
+
+    def execute(self, context):
+        fcam.orbit_studio_view(context, yaw_deg=self.yaw_deg, pitch_deg=self.pitch_deg, zoom_factor=self.zoom_factor)
+        return {"FINISHED"}
+
+
+class FPHS_OT_OpenPoseGallery(bpy.types.Operator):
+    bl_idname = "fphs.open_pose_gallery"
+    bl_label = "Visual Hand Pose Gallery"
+    bl_description = "Open standalone visual grid of rendered hand pose thumbnails and names"
+
+    large_mode: bpy.props.BoolProperty(name="Large View", default=False)
+
+    def invoke(self, context, event):
+        w = 880 if self.large_mode else 580
+        return context.window_manager.invoke_props_dialog(self, width=w)
+
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.fphs
+        hdr = layout.row(align=True)
+        hdr.label(text="Visual Hand Pose Gallery (Click Any Pose to Apply)", icon="IMAGE_DATA")
+        op_sz = hdr.operator("fphs.open_pose_gallery", text="Full / Wide" if not self.large_mode else "Compact", icon="FULLSCREEN_ENTER" if not self.large_mode else "FULLSCREEN_EXIT")
+        op_sz.large_mode = not self.large_mode
+
+        row = layout.row(align=True)
+        row.prop(props, "side", expand=True)
+        row.prop(props, "blend", slider=True)
+        row = layout.row(align=True)
+        row.prop(props, "pose_category", expand=True)
+
+        lib = load_library().get("poses", {})
+        cat = props.pose_category
+        items = [(k, v) for k, v in lib.items() if cat == "ALL" or v.get("category", "Custom") == cat]
+        cols = 5 if self.large_mode else 4
+        icon_scale = 6.5 if self.large_mode else 4.8
+        grid = layout.grid_flow(row_major=True, columns=cols, even_columns=True, even_rows=True, align=False)
+        for pname, _pdata in items:
+            card = grid.box()
+            icon_id = _get_pose_icon_id(pname)
+            if icon_id:
+                card.template_icon(icon_value=icon_id, scale=icon_scale)
+            op = card.operator("fphs.apply_pose", text=pname)
+            op.pose_name = pname
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+
+class FPHS_OT_PaintGripZone(bpy.types.Operator):
+    bl_idname = "fphs.paint_grip_zone"
+    bl_label = "Paint Grip Zone on Item"
+    bl_description = "Left-click / drag directly on any item in the 3D viewport to paint where the chosen hand surface should grip it (Right-click or Esc to finish)"
+
+    _painting = False
+
+    def modal(self, context, event):
+        if event.type in {"RIGHTMOUSE", "ESC"}:
+            context.workspace.status_text_set(None)
+            context.scene.fphs.last_status = "Finished painting grip zone"
+            return {"FINISHED"}
+
+        if event.type == "LEFTMOUSE":
+            if event.value == "PRESS":
+                self._painting = True
+                self._do_paint(context, event)
+                return {"RUNNING_MODAL"}
+            elif event.value == "RELEASE":
+                self._painting = False
+                return {"RUNNING_MODAL"}
+
+        if event.type == "MOUSEMOVE" and self._painting:
+            self._do_paint(context, event)
+            return {"RUNNING_MODAL"}
+
+        return {"PASS_THROUGH"}
+
+    def _do_paint(self, context, event):
+        props = context.scene.fphs
+        hit_obj, _zone = gp.raycast_paint_from_mouse(context, event, props.paint_side, props.paint_surface)
+        if hit_obj:
+            props.paint_prop = hit_obj.name
+            props.last_status = f"Painted {props.paint_side.upper()} {props.paint_surface.upper()} on {hit_obj.name}"
+            context.area.tag_redraw()
+
+    def invoke(self, context, event):
+        if context.area.type != "VIEW_3D":
+            self.report({"WARNING"}, "Run Paint Grip Zone inside the 3D Viewport.")
+            return {"CANCELLED"}
+        self._painting = False
+        props = context.scene.fphs
+        context.workspace.status_text_set(
+            f"PAINT-TO-GRIP ({props.paint_side.upper()} {props.paint_surface.upper()}): Left-Click/Drag on item to paint | Right-Click or ESC to finish"
+        )
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+
+class FPHS_OT_ClearGripZones(bpy.types.Operator):
+    bl_idname = "fphs.clear_grip_zones"
+    bl_label = "Clear Painted Zones"
+    clear_all: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context):
+        props = context.scene.fphs
+        removed = 0
+        for obj in bpy.data.objects:
+            if obj.type == "MESH" and gp.PROP_KEY in obj:
+                if self.clear_all:
+                    removed += gp.clear_prop_zones(obj)
+                elif not props.paint_prop or obj.name == props.paint_prop:
+                    removed += gp.clear_prop_zones(obj, side=props.paint_side, surface=props.paint_surface)
+        props.last_status = f"Cleared {removed} painted zone(s)"
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+        return {"FINISHED"}
+
+
+class FPHS_OT_SolvePaintedGrip(bpy.types.Operator):
+    bl_idname = "fphs.solve_painted_grip"
+    bl_label = "Solve Hand to Painted Zones"
+    bl_description = "Align the hand and fingers onto all painted contact zones on the item using inner-surface tactile physics"
+
+    def execute(self, context):
+        global _TACTILE_DOTS
+        rig = get_active_rig(context)
+        if not rig:
+            self.report({"WARNING"}, "No active rig found.")
+            return {"CANCELLED"}
+        props = context.scene.fphs
+        prop_obj = bpy.data.objects.get(props.paint_prop) if props.paint_prop else None
+        if not prop_obj:
+            for o in bpy.data.objects:
+                if o.type == "MESH" and any(z["side"] == props.paint_side for z in gp.get_prop_zones(o)):
+                    prop_obj = o
+                    break
+        if not prop_obj:
+            self.report({"WARNING"}, f"No painted zones found for {props.paint_side.upper()} hand.")
+            return {"CANCELLED"}
+        res = gp.solve_painted_grip(
+            rig, props.paint_side, prop_obj, pinch_strength=props.pinch_strength, keyframe=True
+        )
+        _TACTILE_DOTS = res["physics"].pop("hud_dots", {"touch": [], "clip": []})
+        tag = "PASS" if res["physics"]["passed"] else "CHECK"
+        props.last_status = f"Solved {props.paint_side.upper()} -> {prop_obj.name} ({tag} {res['physics']['holding_force_N']}N)"
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+        return {"FINISHED"}
+
+
+# ------------------------------------------------------------------ Modular Collapsible UI Sub-Panels (Decluttered!)
+class VIEW3D_PT_FPHS_Cameras(bpy.types.Panel):
+    bl_label = "1. Studio Cameras"
+    bl_idname = "VIEW3D_PT_fphs_cameras"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "FP Hand Studio"
+
+    def draw(self, context):
+        layout = self.layout
+        row = layout.row(align=True)
+        row.scale_y = 1.15
+        op = row.operator("fphs.set_studio_camera", text="First Person", icon="CAMERA_DATA"); op.view_id = "fp"
+        op = row.operator("fphs.set_studio_camera", text="Front"); op.view_id = "front"
+        op = row.operator("fphs.set_studio_camera", text="Back"); op.view_id = "back"
+        row = layout.row(align=True)
+        op = row.operator("fphs.set_studio_camera", text="Left"); op.view_id = "left"
+        op = row.operator("fphs.set_studio_camera", text="Right"); op.view_id = "right"
+        op = row.operator("fphs.set_studio_camera", text="3/4 Audit"); op.view_id = "three_quarter"
+        row = layout.row(align=True)
+        op = row.operator("fphs.set_studio_camera", text="Top"); op.view_id = "top"
+        op = row.operator("fphs.set_studio_camera", text="Bottom"); op.view_id = "bottom"
+        op = row.operator("fphs.set_studio_camera", text="Focus L"); op.view_id = "focus_l"
+        op = row.operator("fphs.set_studio_camera", text="Focus R"); op.view_id = "focus_r"
+        row = layout.row(align=True)
+        op = row.operator("fphs.orbit_studio_camera", text="-30°", icon="LOOP_BACK"); op.yaw_deg = -30.0
+        op = row.operator("fphs.orbit_studio_camera", text="+30°", icon="LOOP_FORWARDS"); op.yaw_deg = 30.0
+        op = row.operator("fphs.orbit_studio_camera", text="Zoom+"); op.zoom_factor = 0.8
+        op = row.operator("fphs.orbit_studio_camera", text="Zoom-"); op.zoom_factor = 1.25
+        if context.space_data and hasattr(context.space_data, "lock_camera"):
+            row.prop(context.space_data, "lock_camera", text="", icon="LOCKVIEW_ON")
+        if context.space_data and hasattr(context.space_data, "overlay"):
+            ov = context.space_data.overlay
+            row = layout.row(align=True)
+            row.prop(ov, "show_overlays", text="Show Rig & Bones" if ov.show_overlays else "Clean View (Bones Hidden)", toggle=True, icon="HIDE_OFF" if ov.show_overlays else "HIDE_ON")
+
+
+class VIEW3D_PT_FPHS_Poses(bpy.types.Panel):
+    bl_label = "2. Poses & Keying"
+    bl_idname = "VIEW3D_PT_fphs_poses"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "FP Hand Studio"
+
+    def draw(self, context):
+        layout = self.layout
+        scene = context.scene
+        props = scene.fphs
+        rig = get_active_rig(context)
+
+        act_name = rig.animation_data.action.name if (rig and rig.animation_data and rig.animation_data.action) else "None"
+        layout.label(text=f"Clip: {act_name}  |  Frame {scene.frame_current}", icon="ARMATURE_DATA")
+        layout.label(text=props.last_status, icon="INFO")
+
+        # Standalone Visual Pose Gallery Button (with rendered thumbnails + names!)
+        row = layout.row()
+        row.scale_y = 1.45
+        row.operator("fphs.open_pose_gallery", text="Open Visual Pose Gallery", icon="IMAGE_DATA")
+
+        row = layout.row(align=True)
+        row.prop(props, "side", expand=True)
+        layout.prop(props, "blend", slider=True)
+
+        # Compact Keying & Beat Stepper
+        kbox = layout.box()
+        row = kbox.row(align=True)
+        row.scale_y = 1.25
+        row.operator("fphs.save_key_all", text="Save Key (All Controls)", icon="KEY_HLT")
+        row = kbox.row(align=True)
+        row.prop(scene.tool_settings, "use_keyframe_insert_auto", text="Auto-Key", toggle=True, icon="REC")
+        row.prop(props, "beat_step", text="Step")
+        row = kbox.row(align=True)
+        op = row.operator("fphs.step_beat", text="Prev", icon="TRIA_LEFT"); op.delta = -1; op.copy_pose = False
+        op = row.operator("fphs.step_beat", text="Next", icon="TRIA_RIGHT"); op.delta = 1; op.copy_pose = False
+        op = row.operator("fphs.step_beat", text="Copy->Next", icon="DUPLICATE"); op.delta = 1; op.copy_pose = True
+
+
+class VIEW3D_PT_FPHS_PaintGrip(bpy.types.Panel):
+    bl_label = "3. Paint-to-Grip (Surface Contact)"
+    bl_idname = "VIEW3D_PT_fphs_paint_grip"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "FP Hand Studio"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.fphs
+        row = layout.row(align=True)
+        row.prop(props, "paint_side", expand=True)
+        layout.prop(props, "paint_surface", text="Surface")
+
+        row = layout.row(align=True)
+        row.scale_y = 1.3
+        row.operator("fphs.paint_grip_zone", text="Paint Zone on Item", icon="BRUSH_DATA")
+        op = row.operator("fphs.clear_grip_zones", text="", icon="X"); op.clear_all = False
+
+        # List active painted zones
+        zone_count = 0
+        for obj in bpy.data.objects:
+            if obj.type == "MESH" and gp.PROP_KEY in obj:
+                zs = gp.get_prop_zones(obj)
+                if zs:
+                    zone_count += len(zs)
+                    names = ", ".join(f"{z['side'].upper()}:{z['surface']}" for z in zs)
+                    layout.label(text=f"{obj.name}: {names}", icon="OBJECT_DATAMODE")
+
+        row = layout.row(align=True)
+        row.scale_y = 1.3
+        row.operator("fphs.solve_painted_grip", text="Solve Hand to Painted Zones", icon="PLAY")
+        if zone_count > 0:
+            op = row.operator("fphs.clear_grip_zones", text="Clear All", icon="TRASH"); op.clear_all = True
+
+
+class VIEW3D_PT_FPHS_ControlsPhysics(bpy.types.Panel):
+    bl_label = "4. Wrist, Pinch & Physics"
+    bl_idname = "VIEW3D_PT_fphs_controls_physics"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "FP Hand Studio"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        scene = context.scene
+        props = scene.fphs
+
+        # Collision Guard
+        cbox = layout.box()
+        row = cbox.row(align=True)
+        row.prop(props, "collision_guard", expand=True)
+        cbox.prop(props, "guard_props")
+        if _COLLISION_ALERT:
+            abox = cbox.box()
+            abox.alert = True
+            abox.label(text=f"Blocked by {_COLLISION_ALERT['blocker']} ({_COLLISION_ALERT['overlap_mm']:.1f} mm)", icon="ERROR")
+            if _COLLISION_ALERT.get("blocker_bone"):
+                abox.operator("fphs.select_blocker", text=f"Select {_COLLISION_ALERT['blocker']}", icon="RESTRICT_SELECT_OFF")
+
+        # Gizmos & Quick Select
+        gbox = layout.box()
+        row = gbox.row(align=True)
+        op = row.operator("fphs.set_gizmo_mode", text="Move"); op.mode = "MOVE"
+        op = row.operator("fphs.set_gizmo_mode", text="Rotate"); op.mode = "ROTATE"
+        op = row.operator("fphs.set_gizmo_mode", text="Both"); op.mode = "BOTH"
+        row = gbox.row(align=True)
+        op = row.operator("fphs.select_control", text="L Wrist"); op.bone_name = "CTRL_Hand_L"
+        op = row.operator("fphs.select_control", text="R Wrist"); op.bone_name = "CTRL_Hand_R"
+        op = row.operator("fphs.select_control", text="Box"); op.bone_name = "box_l"
+        op = row.operator("fphs.select_control", text="Match"); op.bone_name = "match_r"
+
+        # Clamped Wrist Sliders
+        wbox = layout.box()
+        row = wbox.row(align=True)
+        row.prop(props, "arm_side", expand=True)
+        wbox.prop(props, "wrist_flex", slider=True)
+        wbox.prop(props, "wrist_roll", slider=True)
+        wbox.prop(props, "wrist_wave", slider=True)
+        row = wbox.row(align=True)
+        row.operator("fphs.reset_wrist_straight", text="Reset Wrist", icon="LOOP_BACK")
+        row.operator("fphs.reset_arm_full", text="Reset + Open", icon="ARMATURE_DATA")
+        row.operator("fphs.sync_sliders", text="", icon="FILE_REFRESH")
+
+        # Pinch Strength & Tactile Surface Physics
+        tbox = layout.box()
+        row = tbox.row(align=True)
+        row.prop(props, "snap_finger", text="")
+        row.prop(props, "snap_gap_mm", text="Gap")
+        tbox.prop(props, "pinch_strength", slider=True)
+        tbox.operator("fphs.snap_thumb_pinch", text="Snap Thumb to Fingertip", icon="CON_TRACKTO")
+        row = tbox.row(align=True)
+        row.operator("fphs.verify_tactile_physics", text="Verify Grip & Scene Physics", icon="PHYSICS")
+        row.prop(props, "show_tactile_dots", text="", icon="HIDE_OFF")
+
+
+class VIEW3D_PT_FPHS_Export(bpy.types.Panel):
+    bl_label = "5. Mirror, Custom & UE5 Export"
+    bl_idname = "VIEW3D_PT_fphs_export"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "FP Hand Studio"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.fphs
+        row = layout.row(align=True)
+        op = row.operator("fphs.mirror_hand", text="Mirror L -> R"); op.direction = "l2r"
+        op = row.operator("fphs.mirror_hand", text="Mirror R -> L"); op.direction = "r2l"
+        layout.prop(props, "new_pose_name", text="")
+        row = layout.row(align=True)
+        row.prop(props, "save_side", expand=True)
+        row.operator("fphs.save_custom_pose", text="+ Save Pose", icon="ADD")
+        layout.separator()
+        op = layout.operator("fphs.bake_export_ue5", text="Bake & Export Active Clip (UE5)", icon="EXPORT"); op.export_all = False
+        op = layout.operator("fphs.bake_export_ue5", text="Bake & Export All Clips (UE5)", icon="FILE_FOLDER"); op.export_all = True
+
+
+class FPHS_OT_VerifyTactilePhysics(bpy.types.Operator):
+    bl_idname = "fphs.verify_tactile_physics"
+    bl_label = "Verify Grip & Scene Physics"
+    bl_description = "Test real inner-surface finger vertices against held props, surrounding scene items, and the opposite hand"
+
+    def execute(self, context):
+        global _TACTILE_DOTS
+        rig = get_active_rig(context)
+        if not rig:
+            self.report({"WARNING"}, "No active rig found.")
+            return {"CANCELLED"}
+        props = context.scene.fphs
+        sides = ("l", "r") if props.side == "both" else (props.side,)
+        all_touch, all_clip, summaries = [], [], []
+        for s in sides:
+            res = tp.verify_tactile_physics(
+                rig, s, pinch_strength=props.pinch_strength, check_environment=True
+            )
+            all_touch.extend(res["hud_dots"]["touch"])
+            all_clip.extend(res["hud_dots"]["clip"])
+            tag = "PASS" if res["passed"] else f"FAIL({len(res['failures'])})"
+            summaries.append(f"{s.upper()}:{tag} {res['holding_force_N']}N env={len(res['environment_collisions'])}")
+        _TACTILE_DOTS = {"touch": all_touch, "clip": all_clip}
+        props.last_status = " | ".join(summaries)
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+        return {"FINISHED"}
+
+
+CLASSES = (
+    FPHandStudioProps,
+    FPHS_OT_ApplyPose,
+    FPHS_OT_SnapThumbPinch,
+    FPHS_OT_VerifyTactilePhysics,
+    FPHS_OT_SetStudioCamera,
+    FPHS_OT_OrbitStudioCamera,
+    FPHS_OT_OpenPoseGallery,
+    FPHS_OT_PaintGripZone,
+    FPHS_OT_ClearGripZones,
+    FPHS_OT_SolvePaintedGrip,
+    FPHS_OT_SelectBlocker,
+    FPHS_OT_SaveCustomPose,
+    FPHS_OT_MirrorHand,
+    FPHS_OT_SaveKeyAll,
+    FPHS_OT_StepBeat,
+    FPHS_OT_SetGizmoMode,
+    FPHS_OT_SelectControl,
+    FPHS_OT_ResetWristStraight,
+    FPHS_OT_ResetArmFull,
+    FPHS_OT_SyncSliders,
+    FPHS_OT_ApplyFingerPreset,
+    VIEW3D_MT_FPHSFingerPresets,
+    FPHS_OT_BakeExportUE5,
+    VIEW3D_PT_FPHS_Cameras,
+    VIEW3D_PT_FPHS_Poses,
+    VIEW3D_PT_FPHS_PaintGrip,
+    VIEW3D_PT_FPHS_ControlsPhysics,
+    VIEW3D_PT_FPHS_Export,
+)
+
+
+# ------------------------------------------------------------------ Shared MCP Command Dispatcher (Live + Headless)
+def dispatch_mcp_command(cmd, args=None):
+    """Execute an FP Hand Studio command safely on Blender's main thread (works in both Live GUI and Headless)."""
+    args = args or {}
+    ctx = bpy.context
+    scene = ctx.scene
+    if args.get("frame") is not None:
+        scene.frame_set(int(args["frame"]))
+    rig = get_active_rig(ctx)
+
+    if cmd == "ping":
+        lib = load_library().get("poses", {})
+        act = rig.animation_data.action.name if (rig and rig.animation_data and rig.animation_data.action) else None
+        return {
+            "mode": "headless" if bpy.app.background else "live",
+            "blend_file": bpy.data.filepath,
+            "rig_name": rig.name if rig else None,
+            "active_clip": act,
+            "frame": scene.frame_current,
+            "presets_count": len(lib),
+        }
+
+    if cmd == "list_hand_presets":
+        lib = load_library().get("poses", {})
+        by_cat = {}
+        for pname, pdata in lib.items():
+            cat = pdata.get("category", "Custom")
+            by_cat.setdefault(cat, []).append(pname)
+        return {
+            "full_hand_presets": by_cat,
+            "single_finger_presets": {k: v["label"] for k, v in FINGER_PRESETS.items()},
+        }
+
+    if not rig:
+        raise RuntimeError("No armature found in the active Blender scene.")
+
+    if cmd == "apply_hand_preset":
+        preset = args.get("preset", "")
+        side = str(args.get("side", "both")).lower()
+        blend = float(args.get("blend", 1.0))
+        save_key = bool(args.get("save_key", True))
+        lib = load_library().get("poses", {})
+        if preset not in lib:
+            raise ValueError(f"Unknown preset '{preset}'. Call list_hand_presets to see valid names.")
+        sides = ("l", "r") if side == "both" else (side,)
+        for s in sides:
+            ok, msg = apply_pose_to_hand(rig, lib[preset], s, blend=blend, keyframe=save_key)
+            if not ok:
+                raise RuntimeError(msg)
+        bpy.context.view_layer.update()
+        if save_key:
+            key_all_controls(rig, scene.frame_current)
+        scene.fphs.last_status = f"MCP: Applied '{preset}' ({side.upper()})"
+        return {"applied": preset, "side": side, "blend": blend, "frame": scene.frame_current}
+
+    if cmd == "apply_finger_preset":
+        side = str(args.get("side", "r")).lower()
+        finger = str(args.get("finger", "index")).lower()
+        preset = str(args.get("preset", "PINCH")).upper()
+        save_key = bool(args.get("save_key", True))
+        if preset not in FINGER_PRESETS:
+            raise ValueError(f"Unknown finger preset '{preset}'. Valid: {list(FINGER_PRESETS.keys())}")
+        ok = apply_preset_to_single_finger(rig, side, finger, preset, keyframe=save_key)
+        bpy.context.view_layer.update()
+        return {"ok": ok, "side": side, "finger": finger, "preset": preset, "frame": scene.frame_current}
+
+    if cmd == "set_wrist_sliders":
+        side = str(args.get("side", "r")).lower()
+        flex = float(args.get("flex", 0.0))
+        roll = float(args.get("roll", 0.0))
+        wave = float(args.get("wave", 0.0))
+        save_key = bool(args.get("save_key", True))
+        props = scene.fphs
+        global _UPDATING_SLIDERS
+        _UPDATING_SLIDERS = True
+        try:
+            props.arm_side = side
+            props.wrist_flex = hk.clamp(flex, -55.0, 70.0)
+            props.wrist_roll = hk.clamp(roll, -85.0, 85.0)
+            props.wrist_wave = hk.clamp(wave, -30.0, 20.0)
+        finally:
+            _UPDATING_SLIDERS = False
+        _apply_wrist_sliders(props, ctx)
+        bpy.context.view_layer.update()
+        if save_key:
+            key_all_controls(rig, scene.frame_current)
+        return {"side": side, "flex": props.wrist_flex, "roll": props.wrist_roll, "wave": props.wrist_wave, "frame": scene.frame_current}
+
+    if cmd == "move_wrist":
+        side = str(args.get("side", "r")).lower()
+        dx = float(args.get("dx_cm", 0.0)) * 0.01
+        dy = float(args.get("dy_cm", 0.0)) * 0.01
+        dz = float(args.get("dz_cm", 0.0)) * 0.01
+        save_key = bool(args.get("save_key", True))
+        cname = f"CTRL_Hand_{side.upper()}"
+        if cname not in rig.pose.bones:
+            raise RuntimeError(f"Control bone '{cname}' not found.")
+        pb = rig.pose.bones[cname]
+        m = pb.matrix.copy()
+        m.translation += Vector((dx, dy, dz))
+        pb.matrix = m
+        pb.scale = (1.0, 1.0, 1.0)
+        bpy.context.view_layer.update()
+        if save_key:
+            key_all_controls(rig, scene.frame_current)
+        wpos = rig.matrix_world @ pb.head
+        return {"side": side, "world_pos_m": [round(v, 4) for v in wpos], "frame": scene.frame_current}
+
+    if cmd == "snap_thumb_pinch":
+        side = str(args.get("side", "r")).lower()
+        target_finger = str(args.get("target_finger", "index")).lower()
+        gap_mm = float(args.get("gap_mm", 0.3))
+        save_key = bool(args.get("save_key", True))
+        props = scene.fphs
+        props.side = side
+        props.snap_finger = target_finger
+        props.snap_gap_mm = gap_mm
+        bpy.ops.fphs.snap_thumb_pinch()
+        bpy.context.view_layer.update()
+        if save_key:
+            key_all_controls(rig, scene.frame_current)
+        return {"status": props.last_status, "side": side, "target_finger": target_finger, "gap_mm": gap_mm}
+
+    if cmd == "check_hand_collisions":
+        side = str(args.get("side", "r")).lower()
+        include_props = bool(args.get("include_props", True))
+        m = hk.get_hand_model(rig, side)
+        fk_w, _ = m.fk_from_live_rig(use_world=True)
+        prop_obbs = _collect_prop_obbs(rig, side) if include_props else []
+        ov, hit = m.check_collisions(fk_w, prop_obbs=prop_obbs, margin=0.0003)
+        rom = m.measure_rom_violations()
+        return {
+            "side": side,
+            "collision_free": ov <= 0.0003,
+            "overlap_mm": round(ov * 1000.0, 2),
+            "hit": {
+                "moving": hit["moving"],
+                "blocker": hit["blocker"],
+                "hint": hit["hint"],
+                "point_world": [round(v, 4) for v in hit["point"]],
+            } if hit else None,
+            "rom_violations": rom,
+        }
+
+    if cmd == "save_keyframe":
+        frame = args.get("frame")
+        if frame is not None:
+            scene.frame_set(int(frame))
+        n = key_all_controls(rig, scene.frame_current)
+        step_next = bool(args.get("step_next", False))
+        if step_next:
+            scene.fphs.beat_step = int(args.get("beat_step", 6))
+            bpy.ops.fphs.step_beat(delta=1, copy_pose=True)
+        if args.get("save_blend", False) and bpy.data.filepath:
+            bpy.ops.wm.save_mainfile()
+        return {"saved_frame": scene.frame_current, "keyed_controls": n, "blend_saved": bool(args.get("save_blend", False))}
+
+    if cmd == "render_hand_preview":
+        angle = str(args.get("angle", "fp")).lower()
+        side = str(args.get("side", "r")).lower()
+        out_path = args.get("out_path") or os.path.join(tempfile.gettempdir(), f"fphs_preview_{angle}_{side}.png")
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        cam = scene.camera or bpy.data.objects.get("FP_Camera")
+        if not cam:
+            raise RuntimeError("No camera found in scene.")
+        orig_loc, orig_rot, orig_ang = cam.location.copy(), cam.rotation_euler.copy(), cam.data.angle
+        orig_rx, orig_ry = scene.render.resolution_x, scene.render.resolution_y
+        try:
+            if angle in ("palm", "side"):
+                m = hk.get_hand_model(rig, side)
+                fk_w, _ = m.fk_from_live_rig(use_world=True)
+                h_w, F_w, S_w, P_w = fk_w["hand_frame"]
+                hand_c = h_w + F_w * 0.070 + P_w * 0.018
+                pinch_c = (fk_w["pad_p"]["index"] + fk_w["pad_p"]["thumb"]) * 0.5
+                if angle == "palm":
+                    cam.data.angle = math.radians(42.0)
+                    cam.location = hand_c + P_w * 0.16 - F_w * 0.10 - S_w * 0.11
+                    cam.rotation_euler = (hand_c - cam.location).normalized().to_track_quat("-Z", "Y").to_euler()
+                else:
+                    cam.data.angle = math.radians(32.0)
+                    cam.location = pinch_c - S_w * 0.15 + P_w * 0.02 - F_w * 0.02
+                    cam.rotation_euler = (pinch_c - cam.location).normalized().to_track_quat("-Z", "Y").to_euler()
+                scene.render.resolution_x, scene.render.resolution_y = 640, 640
+            elif angle == "three_quarter":
+                # 3/4 elevated close-up matching user viewport inspection angle (reveals depth gaps & thumb pad!)
+                box_obj = bpy.data.objects.get("SM_MatchboxSleeve")
+                target_c = box_obj.matrix_world.translation.copy() if box_obj else (orig_loc + Vector((0, -0.42, -0.02)))
+                cm3 = cam.matrix_world.to_3x3()
+                cam_r = (cm3 @ Vector((1, 0, 0))).normalized()
+                cam_f = (cm3 @ Vector((0, 0, -1))).normalized()
+                cam_u = (cm3 @ Vector((0, 1, 0))).normalized()
+                cam.data.angle = math.radians(38.0)
+                cam.location = target_c - cam_f * 0.24 + cam_r * 0.09 + cam_u * 0.10
+                cam.rotation_euler = (target_c - cam.location).normalized().to_track_quat("-Z", "Y").to_euler()
+                scene.render.resolution_x, scene.render.resolution_y = 960, 540
+            else:
+                scene.render.resolution_x, scene.render.resolution_y = 960, 540
+            scene.render.engine = "BLENDER_EEVEE"
+            scene.render.filepath = out_path
+            bpy.ops.render.render(write_still=True)
+        finally:
+            cam.location, cam.rotation_euler, cam.data.angle = orig_loc, orig_rot, orig_ang
+            scene.render.resolution_x, scene.render.resolution_y = orig_rx, orig_ry
+        return {"image_path": out_path, "angle": angle, "side": side}
+
+    if cmd == "bake_export_ue5":
+        export_all = bool(args.get("export_all", False))
+        bpy.ops.fphs.bake_export_ue5(export_all=export_all)
+        return {"status": scene.fphs.last_status, "export_dir": scene.get("fp_export_dir", "")}
+
+    if cmd == "get_rig_state":
+        cam = scene.camera or bpy.data.objects.get("FP_Camera")
+        cam_info = None
+        if cam:
+            cm3 = cam.matrix_world.to_3x3()
+            cam_info = {
+                "name": cam.name,
+                "location": [round(v, 5) for v in cam.matrix_world.translation],
+                "forward": [round(v, 5) for v in (cm3 @ Vector((0, 0, -1))).normalized()],
+                "right": [round(v, 5) for v in (cm3 @ Vector((1, 0, 0))).normalized()],
+                "up": [round(v, 5) for v in (cm3 @ Vector((0, 1, 0))).normalized()],
+                "fov_deg": round(math.degrees(cam.data.angle), 2),
+            }
+        hands = {}
+        for s in ("l", "r"):
+            S = s.upper()
+            m = hk.get_hand_model(rig, s)
+            fk_w, _ = m.fk_from_live_rig(use_world=True)
+            h_w, F_w, S_w, P_w = fk_w["hand_frame"]
+            pb_ctrl = rig.pose.bones.get(f"CTRL_Hand_{S}")
+            pb_lim = rig.pose.bones.get(f"CTRL_Wrist_Limit_{S}")
+            pb_ua = rig.pose.bones.get(f"upperarm_{s}")
+            pb_la = rig.pose.bones.get(f"lowerarm_{s}")
+            pb_ha = rig.pose.bones.get(f"hand_{s}")
+            sh_w = rig.matrix_world @ pb_ua.head if pb_ua else Vector()
+            el_w = rig.matrix_world @ pb_la.head if pb_la else Vector()
+            ha_w = rig.matrix_world @ pb_ha.head if pb_ha else h_w
+            arm_len = (pb_ua.length + pb_la.length) if (pb_ua and pb_la) else 0.55
+            reach_pct = (ha_w - sh_w).length / max(arm_len, 1e-4) * 100.0
+            v1 = (sh_w - el_w).normalized()
+            v2 = (ha_w - el_w).normalized()
+            elbow_deg = math.degrees(math.acos(hk.clamp(v1.dot(v2), -1.0, 1.0)))
+            forearm_dir = (ha_w - el_w).normalized()
+            wrist_bend_deg = math.degrees(math.acos(hk.clamp(forearm_dir.dot(F_w), -1.0, 1.0)))
+            pb_pole = rig.pose.bones.get(f"CTRL_Elbow_{S}")
+            pole_w = (rig.matrix_world @ pb_pole.head) if pb_pole else el_w
+            ctrl_w = (rig.matrix_world @ pb_ctrl.matrix) if pb_ctrl else Matrix.Identity(4)
+            ctrl_eul = ctrl_w.to_euler("XYZ")
+            lim_eul = pb_lim.rotation_euler if pb_lim else Euler((0, 0, 0))
+            hands[s] = {
+                "ctrl_pos_m": [round(v, 5) for v in ctrl_w.translation],
+                "ctrl_euler_deg": [round(math.degrees(v), 2) for v in ctrl_eul],
+                "shoulder_world_m": [round(v, 5) for v in sh_w],
+                "elbow_world_m": [round(v, 5) for v in el_w],
+                "elbow_pole_world_m": [round(v, 5) for v in pole_w],
+                "forearm_dir": [round(v, 5) for v in forearm_dir],
+                "wrist_bend_deg": round(wrist_bend_deg, 1),
+                "hand_world_m": [round(v, 5) for v in ha_w],
+                "arm_length_m": round(arm_len, 4),
+                "reach_pct": round(reach_pct, 1),
+                "elbow_angle_deg": round(elbow_deg, 1),
+                "wrist_sliders_deg": {
+                    "flex": round(math.degrees(lim_eul.x), 2),
+                    "roll": round(math.degrees(lim_eul.y), 2),
+                    "wave": round(math.degrees(lim_eul.z), 2),
+                },
+                "hand_frame": {
+                    "origin": [round(v, 5) for v in h_w],
+                    "F": [round(v, 5) for v in F_w],
+                    "S": [round(v, 5) for v in S_w],
+                    "P": [round(v, 5) for v in P_w],
+                },
+                "pad_p": {d: [round(v, 5) for v in p] for d, p in fk_w["pad_p"].items()},
+                "tips": {d: [round(v, 5) for v in segs[-1][1]] for d, segs in fk_w["segments"].items()},
+                "finger_angles": m.capture_pose_from_rig(),
+            }
+        props_info = {}
+        for obj in bpy.data.objects:
+            if obj.type != "MESH":
+                continue
+            if obj.name in ("SM_MatchboxSleeve", "SM_MatchboxTray", "SM_Match") or (obj.parent == rig and obj.parent_type == "BONE"):
+                bb = [Vector(c) for c in obj.bound_box]
+                mn = Vector((min(v.x for v in bb), min(v.y for v in bb), min(v.z for v in bb)))
+                mx = Vector((max(v.x for v in bb), max(v.y for v in bb), max(v.z for v in bb)))
+                c_loc = (mn + mx) * 0.5
+                half = [(mx.x - mn.x) * 0.5, (mx.y - mn.y) * 0.5, (mx.z - mn.z) * 0.5]
+                W = obj.matrix_world
+                m3 = W.to_3x3()
+                w_corners = [W @ v for v in bb]
+                props_info[obj.name] = {
+                    "parent_bone": obj.parent_bone if obj.parent == rig else (obj.parent.name if obj.parent else None),
+                    "origin_world_m": [round(v, 5) for v in W.translation],
+                    "center_world_m": [round(v, 5) for v in (W @ c_loc)],
+                    "local_center_m": [round(v, 5) for v in c_loc],
+                    "half_extents_m": [round(v, 5) for v in half],
+                    "axes_world": {
+                        "x": [round(v, 5) for v in (m3 @ Vector((1, 0, 0))).normalized()],
+                        "y": [round(v, 5) for v in (m3 @ Vector((0, 1, 0))).normalized()],
+                        "z": [round(v, 5) for v in (m3 @ Vector((0, 0, 1))).normalized()],
+                    },
+                    "world_aabb_min": [round(min(v[i] for v in w_corners), 5) for i in range(3)],
+                    "world_aabb_max": [round(max(v[i] for v in w_corners), 5) for i in range(3)],
+                }
+        return {"frame": scene.frame_current, "camera": cam_info, "hands": hands, "props": props_info}
+
+    if cmd == "set_hand_transform":
+        side = str(args.get("side", "r")).lower()
+        S = side.upper()
+        save_key = bool(args.get("save_key", True))
+        pb = rig.pose.bones.get(f"CTRL_Hand_{S}")
+        if not pb:
+            raise RuntimeError(f"Control bone 'CTRL_Hand_{S}' not found.")
+        pb_ua = rig.pose.bones.get(f"upperarm_{side}")
+        pb_la = rig.pose.bones.get(f"lowerarm_{side}")
+        sh_w = rig.matrix_world @ pb_ua.head if pb_ua else Vector()
+        max_reach = 0.90 * ((pb_ua.length + pb_la.length) if (pb_ua and pb_la) else 0.55)
+
+        cur_w = rig.matrix_world @ pb.matrix
+        target_pos = cur_w.translation.copy()
+        if "world_pos_m" in args and args["world_pos_m"] is not None:
+            target_pos = Vector(args["world_pos_m"])
+        elif "cam_offset_cm" in args and args["cam_offset_cm"] is not None:
+            cam = scene.camera or bpy.data.objects.get("FP_Camera")
+            if not cam:
+                raise RuntimeError("No camera found for cam_offset_cm.")
+            rc, fc, uc = [float(v) * 0.01 for v in args["cam_offset_cm"]]
+            cm3 = cam.matrix_world.to_3x3()
+            target_pos = (
+                cam.matrix_world.translation
+                + (cm3 @ Vector((1, 0, 0))).normalized() * rc
+                + (cm3 @ Vector((0, 0, -1))).normalized() * fc
+                + (cm3 @ Vector((0, 1, 0))).normalized() * uc
+            )
+
+        # Clamp arm reach <= 90% so elbows stay visibly bent
+        reach_vec = target_pos - sh_w
+        clamped_reach = False
+        if reach_vec.length > max_reach:
+            target_pos = sh_w + reach_vec.normalized() * max_reach
+            clamped_reach = True
+
+        # Orientation update
+        if "look_basis" in args and args["look_basis"] is not None:
+            lb = args["look_basis"]
+            F_t = Vector(lb["F"]).normalized()
+            P_t = Vector(lb["P"])
+            P_t = (P_t - F_t * P_t.dot(F_t)).normalized()
+            # Ensure right-handed frame matching current hand handedness
+            m_hk = hk.get_hand_model(rig, side)
+            fk_w, _ = m_hk.fk_from_live_rig(use_world=True)
+            _, F_cur, S_cur, P_cur = fk_w["hand_frame"]
+            det_sign = 1.0 if F_cur.cross(S_cur).dot(P_cur) >= 0 else -1.0
+            S_t = P_t.cross(F_t).normalized() if det_sign > 0 else F_t.cross(P_t).normalized()
+            R_cur = Matrix((F_cur, S_cur, P_cur)).transposed()
+            R_tgt = Matrix((F_t, S_t, P_t)).transposed()
+            R_delta = R_tgt @ R_cur.inverted()
+            new_rot = R_delta @ cur_w.to_3x3()
+            new_w = new_rot.to_4x4()
+            new_w.translation = target_pos
+        elif "world_euler_deg" in args and args["world_euler_deg"] is not None:
+            rx, ry, rz = [math.radians(float(v)) for v in args["world_euler_deg"]]
+            new_w = Euler((rx, ry, rz), "XYZ").to_matrix().to_4x4()
+            new_w.translation = target_pos
+        else:
+            new_w = cur_w.copy()
+            new_w.translation = target_pos
+
+        pb.matrix = rig.matrix_world.inverted() @ new_w
+        pb.scale = (1.0, 1.0, 1.0)
+
+        # Optional elbow pole placement (CTRL_Elbow_L/R) for forearm-first alignment!
+        pb_pole = rig.pose.bones.get(f"CTRL_Elbow_{S}")
+        if pb_pole:
+            pole_target = None
+            if "elbow_pos_m" in args and args["elbow_pos_m"] is not None:
+                pole_target = Vector(args["elbow_pos_m"])
+            elif "elbow_offset_cm" in args and args["elbow_offset_cm"] is not None:
+                cam = scene.camera or bpy.data.objects.get("FP_Camera")
+                if cam:
+                    rc, fc, uc = [float(v) * 0.01 for v in args["elbow_offset_cm"]]
+                    cm3 = cam.matrix_world.to_3x3()
+                    pole_target = (
+                        target_pos
+                        + (cm3 @ Vector((1, 0, 0))).normalized() * rc
+                        + (cm3 @ Vector((0, 0, -1))).normalized() * fc
+                        + (cm3 @ Vector((0, 1, 0))).normalized() * uc
+                    )
+            if pole_target is not None:
+                pm_w = rig.matrix_world @ pb_pole.matrix
+                pm_w.translation = pole_target
+                pb_pole.matrix = rig.matrix_world.inverted() @ pm_w
+                pb_pole.scale = (1.0, 1.0, 1.0)
+
+        bpy.context.view_layer.update()
+        if save_key:
+            key_all_controls(rig, scene.frame_current)
+        res_w = rig.matrix_world @ pb.matrix
+        return {
+            "side": side,
+            "world_pos_m": [round(v, 5) for v in res_w.translation],
+            "clamped_reach": clamped_reach,
+            "frame": scene.frame_current,
+        }
+
+    if cmd == "set_prop_transform":
+        prop_bone = str(args.get("prop", "box_l"))
+        save_key = bool(args.get("save_key", True))
+        if prop_bone not in rig.pose.bones:
+            raise RuntimeError(f"Prop bone '{prop_bone}' not found.")
+        pb = rig.pose.bones[prop_bone]
+
+        # Find mesh parented to this prop bone so we can place by exact mesh OBB center & axes
+        mesh_obj = None
+        for obj in bpy.data.objects:
+            if obj.type == "MESH" and obj.parent == rig and obj.parent_type == "BONE" and obj.parent_bone == prop_bone:
+                mesh_obj = obj
+                break
+
+        if mesh_obj and ("axes_world" in args or "center_world_m" in args or "world_euler_deg" in args):
+            bb = [Vector(c) for c in mesh_obj.bound_box]
+            c_loc = Vector((
+                (min(v.x for v in bb) + max(v.x for v in bb)) * 0.5,
+                (min(v.y for v in bb) + max(v.y for v in bb)) * 0.5,
+                (min(v.z for v in bb) + max(v.z for v in bb)) * 0.5,
+            ))
+            W_cur = mesh_obj.matrix_world.copy()
+            # Desired mesh world rotation
+            if "axes_world" in args and args["axes_world"] is not None:
+                ax = args["axes_world"]
+                if "x" in ax and "z" in ax:
+                    X = Vector(ax["x"]).normalized()
+                    Z = Vector(ax["z"])
+                    Z = (Z - X * Z.dot(X)).normalized()
+                    Y = Z.cross(X).normalized()
+                    R_des = Matrix((X, Y, Z)).transposed()
+                elif "y" in ax and "z" in ax:
+                    Z = Vector(ax["z"]).normalized()
+                    Y = Vector(ax["y"])
+                    Y = (Y - Z * Y.dot(Z)).normalized()
+                    X = Y.cross(Z).normalized()
+                    R_des = Matrix((X, Y, Z)).transposed()
+                else:
+                    raise ValueError("axes_world requires ('x' and 'z') or ('y' and 'z').")
+            elif "world_euler_deg" in args and args["world_euler_deg"] is not None:
+                rx, ry, rz = [math.radians(float(v)) for v in args["world_euler_deg"]]
+                R_des = Euler((rx, ry, rz), "XYZ").to_matrix()
+            else:
+                R_des = W_cur.to_3x3()
+
+            center_des = Vector(args["center_world_m"]) if ("center_world_m" in args and args["center_world_m"] is not None) else (W_cur @ c_loc)
+            W_des = R_des.to_4x4()
+            W_des.translation = center_des - (R_des @ c_loc)
+            # Propagate exact delta onto the driving pose bone: pb_world_new = W_des @ W_cur^-1 @ pb_world_old
+            delta_w = W_des @ W_cur.inverted()
+            pb_w_old = rig.matrix_world @ pb.matrix
+            pb.matrix = rig.matrix_world.inverted() @ (delta_w @ pb_w_old)
+            pb.scale = (1.0, 1.0, 1.0)
+        elif "world_pos_m" in args and args["world_pos_m"] is not None:
+            pb_w = rig.matrix_world @ pb.matrix
+            pb_w.translation = Vector(args["world_pos_m"])
+            pb.matrix = rig.matrix_world.inverted() @ pb_w
+            pb.scale = (1.0, 1.0, 1.0)
+
+        # Optional tray open offset for SM_MatchboxTray
+        tray_open_cm = args.get("tray_open_cm")
+        if tray_open_cm is not None:
+            tray = bpy.data.objects.get("SM_MatchboxTray")
+            if tray:
+                tray_axis = str(args.get("tray_axis", "x")).lower()
+                idx_ax = {"x": 0, "y": 1, "z": 2}.get(tray_axis, 0)
+                loc = Vector((0.0, 0.0, 0.0))
+                loc[idx_ax] = float(tray_open_cm) * 0.01
+                tray.location = loc
+
+        bpy.context.view_layer.update()
+        if save_key:
+            key_all_controls(rig, scene.frame_current)
+        out = {"prop": prop_bone, "frame": scene.frame_current}
+        if mesh_obj:
+            bb = [Vector(c) for c in mesh_obj.bound_box]
+            c_loc = Vector((
+                (min(v.x for v in bb) + max(v.x for v in bb)) * 0.5,
+                (min(v.y for v in bb) + max(v.y for v in bb)) * 0.5,
+                (min(v.z for v in bb) + max(v.z for v in bb)) * 0.5,
+            ))
+            out["center_world_m"] = [round(v, 5) for v in (mesh_obj.matrix_world @ c_loc)]
+        return out
+
+    if cmd == "set_finger_angles":
+        global _GUARD_BUSY
+        side = str(args.get("side", "r")).lower()
+        finger = str(args.get("finger", "index")).lower()
+        ang = args.get("angles") or {}
+        save_key = bool(args.get("save_key", True))
+        spread_ref = str(args.get("spread_ref", "closed"))
+        scheme = hk.detect_scheme(rig)
+        m = hk.get_hand_model(rig, side)
+        cur = m.capture_pose_from_rig()
+        _GUARD_BUSY = True
+        try:
+            if finger == "thumb":
+                td = cur["thumb"]
+                abd = float(ang.get("palmar_abd", ang.get("abd", td["palmar_abd"])))
+                flx = float(ang.get("opp_adduct", ang.get("flex", td["opp_adduct"])))
+                prn = float(ang.get("pronation_roll", ang.get("pron", td["pronation_roll"])))
+                mcp = float(ang.get("mcp", td["mcp"]))
+                ip = float(ang.get("ip", td["ip"]))
+                quats = m.thumb_quats_anat(abd, flx, prn, mcp, ip)
+                _apply_anat_to_single_digit(rig, m, scheme, side, "thumb", quats, keyframe=save_key)
+                applied = {"palmar_abd": abd, "opp_adduct": flx, "pronation_roll": prn, "mcp": mcp, "ip": ip}
+            else:
+                if finger not in ("index", "middle", "ring", "pinky"):
+                    raise ValueError(f"Unknown finger '{finger}'.")
+                fd = cur["fingers"][finger]
+                sp = float(ang.get("spread", ang.get("splay", fd["spread"])))
+                mcp = float(ang.get("mcp", fd["mcp"]))
+                pip = float(ang.get("pip", fd["pip"]))
+                dip = float(ang.get("dip", fd["dip"]))
+                quats = m.finger_quats_anat(finger, sp, mcp, pip, dip, spread_ref=spread_ref)
+                _apply_anat_to_single_digit(rig, m, scheme, side, finger, quats, keyframe=save_key)
+                applied = {"spread": sp, "mcp": mcp, "pip": pip, "dip": dip}
+            bpy.context.view_layer.update()
+        finally:
+            _GUARD_BUSY = False
+        fk_w, _ = m.fk_from_live_rig(use_world=True)
+        return {
+            "side": side,
+            "finger": finger,
+            "applied": applied,
+            "pad_p_world": [round(v, 5) for v in fk_w["pad_p"][finger]],
+            "frame": scene.frame_current,
+        }
+
+    if cmd == "verify_grip_physics":
+        global _TACTILE_DOTS
+        side = str(args.get("side", "l")).lower()
+        prop_type = args.get("prop_type")
+        pinch_strength = float(args.get("pinch_strength", scene.fphs.pinch_strength))
+        check_env = bool(args.get("check_environment", True))
+        target_prop = args.get("target_prop_name")
+        res = tp.verify_tactile_physics(
+            rig,
+            side,
+            prop_type=prop_type,
+            pinch_strength=pinch_strength,
+            check_environment=check_env,
+            target_prop_name=target_prop,
+        )
+        _TACTILE_DOTS = res.pop("hud_dots", {"touch": [], "clip": []})
+        res["frame"] = scene.frame_current
+        for area in getattr(ctx.screen, "areas", []):
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+        return res
+
+    if cmd == "squeeze_to_contact":
+        side = str(args.get("side", "r")).lower()
+        fingers = args.get("fingers") or ["index", "middle"]
+        pinch_strength = float(args.get("pinch_strength", scene.fphs.pinch_strength))
+        target_prop = args.get("target_prop_name")
+        save_key = bool(args.get("save_key", True))
+        out = tp.squeeze_fingers_to_surface(
+            rig, side, fingers=fingers, pinch_strength=pinch_strength,
+            target_prop_name=target_prop, keyframe=save_key,
+        )
+        _TACTILE_DOTS = out["physics"].pop("hud_dots", {"touch": [], "clip": []})
+        if save_key:
+            key_all_controls(rig, scene.frame_current)
+        out["frame"] = scene.frame_current
+        return out
+
+    if cmd == "set_studio_camera":
+        view = str(args.get("view", "fp")).lower()
+        res = fcam.set_studio_view(ctx, view, rig=rig)
+        yaw = float(args.get("orbit_deg", 0.0))
+        pitch = float(args.get("pitch_deg", 0.0))
+        zoom = float(args.get("zoom_factor", 1.0))
+        if abs(yaw) > 1e-4 or abs(pitch) > 1e-4 or abs(zoom - 1.0) > 1e-4:
+            fcam.orbit_studio_view(ctx, yaw_deg=yaw, pitch_deg=pitch, zoom_factor=zoom)
+        return res
+
+    if cmd == "paint_grip_zone":
+        prop_name = str(args.get("prop_name", "SM_Match"))
+        prop_obj = bpy.data.objects.get(prop_name)
+        if not prop_obj:
+            raise RuntimeError(f"Prop object '{prop_name}' not found.")
+        side = str(args.get("side", "r")).lower()
+        surface = str(args.get("surface", "thumb")).lower()
+        face_side = args.get("face_side", "left")
+        world_point = args.get("world_point")
+        zone = gp.paint_zone_by_side(prop_obj, side, surface, face_side=face_side, world_point=world_point)
+        scene.fphs.paint_prop = prop_obj.name
+        for area in getattr(ctx.screen, "areas", []):
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+        return {"prop": prop_name, "zone": zone}
+
+    if cmd == "solve_painted_grip":
+        side = str(args.get("side", "r")).lower()
+        prop_name = str(args.get("prop_name", scene.fphs.paint_prop or ("SM_MatchboxSleeve" if side == "l" else "SM_Match")))
+        prop_obj = bpy.data.objects.get(prop_name)
+        if not prop_obj:
+            raise RuntimeError(f"Prop object '{prop_name}' not found.")
+        pinch_strength = float(args.get("pinch_strength", scene.fphs.pinch_strength))
+        save_key = bool(args.get("save_key", True))
+        out = gp.solve_painted_grip(rig, side, prop_obj, pinch_strength=pinch_strength, keyframe=save_key)
+        _TACTILE_DOTS = out["physics"].pop("hud_dots", {"touch": [], "clip": []})
+        if save_key:
+            key_all_controls(rig, scene.frame_current)
+        for area in getattr(ctx.screen, "areas", []):
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+        out["frame"] = scene.frame_current
+        return out
+
+    raise ValueError(f"Unknown MCP command: {cmd}")
+
+
+def _mcp_socket_loop(server_sock, stop_event):
+    server_sock.settimeout(0.5)
+    while not stop_event.is_set():
+        try:
+            conn, _ = server_sock.accept()
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        with conn:
+            conn.settimeout(30.0)
+            data = b""
+            while b"\n" not in data:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+            if not data:
+                continue
+            try:
+                req = json.loads(data.decode("utf-8").strip())
+                ev = threading.Event()
+                box = {}
+                _MCP_QUEUE.put((req, ev, box))
+                ev.wait(timeout=25.0)
+                resp = box.get("resp", {"ok": False, "error": "Blender main thread timed out."})
+            except Exception as exc:
+                resp = {"ok": False, "error": str(exc)}
+            try:
+                conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+            except OSError:
+                pass
+
+
+def _poll_mcp_queue():
+    while not _MCP_QUEUE.empty():
+        try:
+            req, ev, box = _MCP_QUEUE.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            res = dispatch_mcp_command(req.get("cmd", ""), req.get("args", {}))
+            box["resp"] = {"ok": True, "result": res}
+        except Exception as exc:
+            box["resp"] = {"ok": False, "error": str(exc)}
+        finally:
+            ev.set()
+    return 0.05
+
+
+def _start_mcp_bridge():
+    global _MCP_SERVER_SOCK, _MCP_STOP_EVENT
+    if bpy.app.background or _MCP_SERVER_SOCK is not None:
+        return
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", _MCP_PORT))
+        sock.listen(4)
+        _MCP_SERVER_SOCK = sock
+        _MCP_STOP_EVENT = threading.Event()
+        t = threading.Thread(target=_mcp_socket_loop, args=(sock, _MCP_STOP_EVENT), daemon=True)
+        t.start()
+        if not bpy.app.timers.is_registered(_poll_mcp_queue):
+            bpy.app.timers.register(_poll_mcp_queue, first_interval=0.05, persistent=True)
+        print(f"FP Hand Studio MCP Bridge listening on 127.0.0.1:{_MCP_PORT}")
+    except OSError as exc:
+        print(f"FP Hand Studio MCP Bridge skipped ({exc})")
+
+
+def _stop_mcp_bridge():
+    global _MCP_SERVER_SOCK, _MCP_STOP_EVENT
+    if _MCP_STOP_EVENT is not None:
+        _MCP_STOP_EVENT.set()
+        _MCP_STOP_EVENT = None
+    if _MCP_SERVER_SOCK is not None:
+        try:
+            _MCP_SERVER_SOCK.close()
+        except OSError:
+            pass
+        _MCP_SERVER_SOCK = None
+    if bpy.app.timers.is_registered(_poll_mcp_queue):
+        bpy.app.timers.unregister(_poll_mcp_queue)
+
+
+def register():
+    global _DRAW_HANDLE_2D, _DRAW_HANDLE_3D
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    bpy.types.Scene.fphs = bpy.props.PointerProperty(type=FPHandStudioProps)
+    bpy.types.VIEW3D_MT_pose_context_menu.prepend(_draw_pose_context_menu)
+    if _on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_on_depsgraph_update)
+    if not bpy.app.background:
+        _DRAW_HANDLE_2D = bpy.types.SpaceView3D.draw_handler_add(_draw_collision_hud_2d, (), "WINDOW", "POST_PIXEL")
+        _DRAW_HANDLE_3D = bpy.types.SpaceView3D.draw_handler_add(_draw_collision_marker_3d, (), "WINDOW", "POST_VIEW")
+        _start_mcp_bridge()
+
+
+def unregister():
+    global _DRAW_HANDLE_2D, _DRAW_HANDLE_3D, _PREVIEW_COLL
+    _stop_mcp_bridge()
+    if _PREVIEW_COLL is not None:
+        bpy.utils.previews.remove(_PREVIEW_COLL)
+        _PREVIEW_COLL = None
+    if _DRAW_HANDLE_2D is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_DRAW_HANDLE_2D, "WINDOW")
+        _DRAW_HANDLE_2D = None
+    if _DRAW_HANDLE_3D is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_DRAW_HANDLE_3D, "WINDOW")
+        _DRAW_HANDLE_3D = None
+    if _on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(_on_depsgraph_update)
+    bpy.types.VIEW3D_MT_pose_context_menu.remove(_draw_pose_context_menu)
+    del bpy.types.Scene.fphs
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)
+
+
+if __name__ == "__main__":
+    register()

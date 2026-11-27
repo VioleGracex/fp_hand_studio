@@ -1,0 +1,97 @@
+{
+  "project": "FP Hand Studio",
+  "version": "2.6.0",
+  "updated": "2026-11-27",
+  "tasks": [
+    {
+      "id": "FPHS-01",
+      "title": "2-Bone Arm IK + YXZ Gimbal-Free Forearm Twist",
+      "status": "done",
+      "category": "Rigging",
+      "est_min": 30,
+      "took_min": 25,
+      "notes": "Clamped wrist ROM (-55..70 flex, +-85 roll, -30..20 wave), YXZ pure-twist eliminates handle snapping (6.70 deg/step)."
+    },
+    {
+      "id": "FPHS-02",
+      "title": "20 BVH-Solved Zero-Overlap Hand Presets + 9 Finger Presets",
+      "status": "done",
+      "category": "Poses",
+      "est_min": 45,
+      "took_min": 40,
+      "notes": "80/80 QA checks passed (OVLP=0, ROM=0, Delicate Pinch gap=0.31mm)."
+    },
+    {
+      "id": "FPHS-03",
+      "title": "Live Collision Guard + Blocker Select + 5-DOF Snap Thumb",
+      "status": "done",
+      "category": "Physics",
+      "est_min": 30,
+      "took_min": 25,
+      "notes": "Blocks manual finger overlap in viewport and tells artist which finger/prop to move clear."
+    },
+    {
+      "id": "FPHS-04",
+      "title": "20-Tool Stdlib MCP Server (Live TCP + Headless Fallback)",
+      "status": "done",
+      "category": "MCP",
+      "est_min": 35,
+      "took_min": 30,
+      "notes": "Registered in mcp_config.json; drives open Blender 5.3 on 127.0.0.1:9877 or headless automatically."
+    },
+    {
+      "id": "FPHS-05",
+      "title": "Tactile Inner-Surface Vertex Physics + Pinch Strength + Scene BVH",
+      "status": "done",
+      "category": "Physics",
+      "est_min": 40,
+      "took_min": 35,
+      "notes": "Real deformed-mesh volar/dorsal vertex sensing, 0..1 Pinch Strength, opposite-hand & obstacle BVH, live 3D green/red dots."
+    },
+    {
+      "id": "FPHS-06",
+      "title": "Decluttered 5 Sub-Panels + Studio Cameras + Paint-to-Grip",
+      "status": "done",
+      "category": "UI",
+      "est_min": 45,
+      "took_min": 40,
+      "notes": "10 studio camera views + Clean View toggle, Visual Pose Gallery with resize/close controls, 3D raycast Paint-to-Grip."
+    },
+    {
+      "id": "FPHS-07",
+      "title": "Fix Unique Pose Gallery Thumbnails + Git Repo + HTML Docs/Bible",
+      "status": "done",
+      "category": "Docs",
+      "est_min": 20,
+      "took_min": 15,
+      "notes": "Cleared active Action during thumbnail render so all 20 poses render uniquely; initialized git repo, BIBLE.md, kanban.html, index.html."
+    },
+    {
+      "id": "FPHS-08",
+      "title": "Male & Female Rig Spawner (Hands Only / Forearms / Full + Shoulders)",
+      "status": "todo",
+      "category": "Rigging",
+      "est_min": 60,
+      "took_min": 0,
+      "notes": "Pre-bake 6 CC0/MIT templates from local MakeHuman & Rocketbox meshes into rig_library/ for <1s spawning."
+    },
+    {
+      "id": "FPHS-09",
+      "title": "Full Upper-Limb AAOS ROM Limits (Clavicle, Shoulder, Elbow)",
+      "status": "todo",
+      "category": "Rigging",
+      "est_min": 35,
+      "took_min": 0,
+      "notes": "Add AAOS shoulder cone/roll, clavicle elevation/protraction, and 1-DOF elbow hinge limits + sliders."
+    },
+    {
+      "id": "FPHS-10",
+      "title": "Cross-Rig Anatomical Retargeter (MakeHuman <-> Rocketbox <-> UE5)",
+      "status": "todo",
+      "category": "Animation",
+      "est_min": 50,
+      "took_min": 0,
+      "notes": "Add Rocketbox Bip01 scheme and 1-click multi-frame clip retargeting via (F, S, P) frame transfer."
+    }
+  ]
+}

@@ -1,0 +1,1089 @@
+"""Shared pure-math anatomical hand kinematics, capsule collision guard,
+depsgraph-free 5-DOF ThumbSolver, and AAOS ROM checker for FP Hand Studio.
+
+Imported identically by:
+  - solve_preset_library.py  (offline contact + BVH preset generator)
+  - fp_rig_builder.py        (anatomical CTRL_<Digit> rig builder)
+  - fp_hand_studio/__init__.py (Blender 5.3 addon: presets, live Snap Thumb, Collision Guard)
+  - verify_preset_library.py (automated 80-eval + visual contact-sheet QA)
+
+Zero external dependencies beyond bpy / mathutils.
+"""
+import math
+import bpy
+from mathutils import Vector, Quaternion, Matrix, Euler
+
+FINGERS = ("index", "middle", "ring", "pinky")
+ALL_DIGITS = ("thumb", "index", "middle", "ring", "pinky")
+
+# Verified AAOS limits matching TideInHerMirror/Tools/hand_limits.py
+LIMITS = {
+    "MCP": (-5.0, 90.0),
+    "PIP": (-5.0, 100.0),
+    "DIP": (-5.0, 80.0),
+    "SPREAD": 25.0,
+    "TWIST": 0.5,
+    "THUMB_CONE": 65.0,
+    "THUMB_ROLL": (-10.0, 55.0),
+    "THUMB_MCP": (0.0, 55.0),
+    "THUMB_IP": (0.0, 75.0),
+}
+
+SCHEMES = [
+    {
+        "name": "UE5 / MakeHuman",
+        "hand": lambda s: f"hand_{s}",
+        "finger": lambda f, i, s: f"{f}_0{i}_{s}",
+    },
+    {
+        "name": "Rigify",
+        "hand": lambda s: f"hand_ik.{s.upper()}",
+        "finger": lambda f, i, s: f"f_{f}.0{i}.{s.upper()}",
+    },
+    {
+        "name": "Mixamo",
+        "hand": lambda s: f"{'Left' if s == 'l' else 'Right'}Hand",
+        "finger": lambda f, i, s: f"{'Left' if s == 'l' else 'Right'}Hand{f.capitalize()}{i}",
+    },
+]
+
+# Default human skin capsule radii (metres) used as fallback if no mesh attached
+DEFAULT_RADII = {
+    "thumb":  (0.0115, 0.0092, 0.0080),
+    "index":  (0.0088, 0.0074, 0.0064),
+    "middle": (0.0090, 0.0076, 0.0066),
+    "ring":   (0.0085, 0.0072, 0.0062),
+    "pinky":  (0.0075, 0.0064, 0.0055),
+}
+
+
+def clamp(v, lo, hi):
+    return lo if v < lo else (hi if v > hi else v)
+
+
+def side_from_name(name):
+    low = name.lower()
+    if low.endswith(("_l", ".l")) or low.startswith("left"):
+        return "l"
+    return "r"
+
+
+def detect_scheme(rig):
+    bones = rig.data.bones
+    for sc in SCHEMES:
+        if sc["finger"]("index", 1, "l") in bones or sc["finger"]("index", 1, "r") in bones:
+            return sc
+    return None
+
+
+def ctrl_digit_name(digit, idx, side):
+    return f"CTRL_{digit.capitalize()}_0{idx}_{side.upper()}"
+
+
+def resolve_digit_bone(rig, scheme, digit, idx, side):
+    """Return (bone_name, is_ctrl). Prefers CTRL_<Digit>_0k_{S} when present."""
+    cname = ctrl_digit_name(digit, idx, side)
+    if cname in rig.pose.bones:
+        return cname, True
+    dname = scheme["finger"](digit, idx, side)
+    if dname in rig.pose.bones:
+        return dname, False
+    return None, False
+
+
+def get_bone_quat(pb):
+    """Read current local rotation of a PoseBone as a normalized Quaternion regardless of rotation_mode."""
+    if pb.rotation_mode == "QUATERNION":
+        return pb.rotation_quaternion.normalized()
+    if pb.rotation_mode == "AXIS_ANGLE":
+        ang, x, y, z = pb.rotation_axis_angle
+        return Quaternion(Vector((x, y, z)), ang).normalized()
+    return pb.rotation_euler.to_quaternion().normalized()
+
+
+def set_bone_quat(pb, q, keyframe=False, frame=None):
+    """Write a local Quaternion cleanly into pb's active rotation_mode with scale=(1,1,1), loc=(0,0,0)."""
+    q = q.normalized()
+    if pb.rotation_mode == "QUATERNION":
+        pb.rotation_quaternion = q
+        dp = "rotation_quaternion"
+    elif pb.rotation_mode == "AXIS_ANGLE":
+        ax, ang = q.to_axis_angle()
+        pb.rotation_axis_angle = (ang, ax.x, ax.y, ax.z)
+        dp = "rotation_axis_angle"
+    else:
+        pb.rotation_euler = q.to_euler(pb.rotation_mode)
+        dp = "rotation_euler"
+    pb.scale = (1.0, 1.0, 1.0)
+    if all(pb.lock_location):
+        pb.location = (0.0, 0.0, 0.0)
+    if keyframe:
+        if frame is not None:
+            pb.keyframe_insert(data_path=dp, frame=frame)
+        else:
+            pb.keyframe_insert(data_path=dp)
+
+
+def untwist_y(q):
+    """Remove axial Y-twist from a local quaternion (pure swing around X/Z)."""
+    # Decompose q = q_swing * q_twist where q_twist = (w, 0, y, 0)
+    tw = Quaternion((q.w, 0.0, q.y, 0.0))
+    if tw.magnitude < 1e-8:
+        return q.normalized()
+    tw.normalize()
+    return (q @ tw.inverted()).normalized()
+
+
+def swing_twist_y(q):
+    """Decompose q = q_swing * q_twist_y. Returns (q_swing, twist_angle_rad)."""
+    tw = Quaternion((q.w, 0.0, q.y, 0.0))
+    if tw.magnitude < 1e-8:
+        return q.normalized(), 0.0
+    tw.normalize()
+    q_sw = (q @ tw.inverted()).normalized()
+    ang = 2.0 * math.atan2(tw.y, tw.w)
+    # Wrap to [-pi, pi]
+    if ang > math.pi:
+        ang -= 2.0 * math.pi
+    elif ang < -math.pi:
+        ang += 2.0 * math.pi
+    return q_sw, ang
+
+
+def seg_seg_closest(a0, a1, b0, b1):
+    """Exact closest points and distance between 3D line segments A=[a0,a1] and B=[b0,b1]."""
+    u = a1 - a0
+    v = b1 - b0
+    w = a0 - b0
+    a = u.dot(u)
+    b = u.dot(v)
+    c = v.dot(v)
+    d = u.dot(w)
+    e = v.dot(w)
+    D = a * c - b * b
+    EPS = 1e-10
+    sc, sN, sD = 0.0, 0.0, D
+    tc, tN, tD = 0.0, 0.0, D
+    if D < EPS:
+        sN, sD = 0.0, 1.0
+        tN, tD = e, c
+    else:
+        sN = b * e - c * d
+        tN = a * e - b * d
+        if sN < 0.0:
+            sN = 0.0
+            tN = e
+            tD = c
+        elif sN > sD:
+            sN = sD
+            tN = e + b
+            tD = c
+    if tN < 0.0:
+        tN = 0.0
+        if -d < 0.0:
+            sN = 0.0
+        elif -d > a:
+            sN = sD
+        else:
+            sN = -d
+            sD = a
+    elif tN > tD:
+        tN = tD
+        if (-d + b) < 0.0:
+            sN = 0.0
+        elif (-d + b) > a:
+            sN = sD
+        else:
+            sN = -d + b
+            sD = a
+    sc = 0.0 if abs(sN) < EPS else sN / sD
+    tc = 0.0 if abs(tN) < EPS else tN / tD
+    pa = a0 + u * sc
+    pb = b0 + v * tc
+    return pa, pb, (pa - pb).length
+
+
+def point_obb_signed_dist(p, center, axes, half):
+    """Signed distance from 3D point p to OBB (center, [ax,ay,az], (hx,hy,hz)).
+    Returns (signed_dist, closest_point_on_surface). Negative = inside OBB.
+    """
+    d = p - center
+    lx = d.dot(axes[0])
+    ly = d.dot(axes[1])
+    lz = d.dot(axes[2])
+    qx = abs(lx) - half[0]
+    qy = abs(ly) - half[1]
+    qz = abs(lz) - half[2]
+    cx = clamp(lx, -half[0], half[0])
+    cy = clamp(ly, -half[1], half[1])
+    cz = clamp(lz, -half[2], half[2])
+    closest = center + axes[0] * cx + axes[1] * cy + axes[2] * cz
+    outside = Vector((max(qx, 0.0), max(qy, 0.0), max(qz, 0.0))).length
+    inside = min(max(qx, qy, qz), 0.0)
+    return outside + inside, closest
+
+
+def seg_obb_dist(a0, a1, center, axes, half):
+    """Fast minimum signed distance from segment [a0,a1] to OBB via 5-sample check."""
+    best_d = 1e9
+    best_p = a0
+    best_q = center
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        pt = a0.lerp(a1, t)
+        sd, q = point_obb_signed_dist(pt, center, axes, half)
+        if sd < best_d:
+            best_d = sd
+            best_p = pt
+            best_q = q
+    return best_d, best_p, best_q
+
+
+class HandModel:
+    """Measured anatomical rest geometry, pure-math FK, capsule collision & ROM model for one hand."""
+
+    def __init__(self, rig, side, mesh=None):
+        self.rig = rig
+        self.side = side
+        self.scheme = detect_scheme(rig)
+        if not self.scheme:
+            raise ValueError(f"Unrecognized hand rig naming scheme on {rig.name}")
+        self.mesh = mesh or self._find_skinned_mesh(rig)
+
+        bones = rig.data.bones
+        self.hand_bone = self.scheme["hand"](side)
+        self.hand_rest = bones[self.hand_bone].matrix_local.copy()
+        self.hand_rest_inv = self.hand_rest.inverted()
+
+        # Rest hand frame (h, F, S, P) in ARMATURE space
+        h = bones[self.hand_bone].head_local.copy()
+        m1 = bones[self.scheme["finger"]("middle", 1, side)].head_local.copy()
+        i1 = bones[self.scheme["finger"]("index", 1, side)].head_local.copy()
+        p1 = bones[self.scheme["finger"]("pinky", 1, side)].head_local.copy()
+        F = (m1 - h).normalized()
+        S = p1 - i1
+        S = (S - F * S.dot(F)).normalized()
+        P = (-F.cross(S) if side == "l" else F.cross(S)).normalized()
+
+        # Store hand frame expressed in hand-bone-local space so it rides with any posed hand_l/r!
+        h_r3_inv = self.hand_rest.to_3x3().inverted()
+        self.h_arm = h
+        self.F_arm = F
+        self.S_arm = S
+        self.P_arm = P
+        self.F_h = (h_r3_inv @ F).normalized()
+        self.S_h = (h_r3_inv @ S).normalized()
+        self.P_h = (h_r3_inv @ P).normalized()
+
+        # Per-bone anatomical rest bases, rest parent-relative transforms, lengths, and rest bends
+        self.chain = {d: [self.scheme["finger"](d, i, side) for i in (1, 2, 3)] for d in ALL_DIGITS}
+        self.B_anat = {}       # 3x3 matrix in deform-bone local space: [x_curl, y_len, z_pad]
+        self.q_B = {}          # Quaternion of B_anat
+        self.q_B_inv = {}
+        self.rest_world_pad = {}
+        self.rest_local_from_parent = {}
+        self.rest_dir_arm = {}
+        self.seg_len = {}
+        self.rest_alpha = {}   # degrees in (F, S) plane
+        self.closed_alpha = {} # parallel/adducted alpha (degrees)
+        self.rest_bend = {}    # (mcp, pip, dip) rest flexion degrees (for 4 fingers)
+
+        # Anatomical volar pad reference:
+        # - 4 fingers: palm normal +P
+        # - Thumb: anatomical resting thumb pad faces ~70 deg off the palm toward the index finger (+S) + slightly palmar (+P)!
+        thumb_pad_ref = (S * 0.92 + P * 0.38).normalized()
+
+        for d in ALL_DIGITS:
+            pad_ref = thumb_pad_ref if d == "thumb" else P
+            for idx, bname in enumerate(self.chain[d]):
+                b = bones[bname]
+                rm3 = b.matrix_local.to_3x3()
+                yw = (b.tail_local - b.head_local).normalized()
+                zw = pad_ref - yw * pad_ref.dot(yw)
+                if zw.length < 1e-6:
+                    zw = P - yw * P.dot(yw)
+                zw.normalize()
+                xw = yw.cross(zw).normalized()  # +X rotation moves yw -> zw (flexion toward volar pad!)
+                zw = xw.cross(yw).normalized()
+                B = rm3.inverted() @ Matrix((xw, yw, zw)).transposed()
+                qB = B.to_quaternion().normalized()
+                self.B_anat[bname] = B
+                self.q_B[bname] = qB
+                self.q_B_inv[bname] = qB.inverted()
+                self.rest_world_pad[bname] = zw.copy()
+                self.rest_dir_arm[bname] = yw.copy()
+                self.seg_len[bname] = b.length
+                parent_m = bones[self.chain[d][idx - 1]].matrix_local if idx > 0 else self.hand_rest
+                self.rest_local_from_parent[bname] = parent_m.inverted() @ b.matrix_local
+
+        # Measure thumb_01 handedness-invariant opposition & pronation signs:
+        # - +pronation_roll turns thumb volar pad z0 toward (-P / +S) to face curled fingertips!
+        # - +opp_adduct swings thumb_01 forward/palmarly toward (+F + 0.5*P) to reach the index tip!
+        t0 = self.chain["thumb"][0]
+        y0 = self.rest_dir_arm[t0]
+        z0 = self.rest_world_pad[t0]
+        # Right-hand rotation +roll around y0 moves z0 toward (y0 x z0): want +pronation turning thumb pad from +S toward +P (facing downward-curled index pad!)
+        self.sign_pron = 1.0 if (y0.cross(z0)).dot(P) >= 0.0 else -1.0
+        # Right-hand rotation +Z around z0 moves y0 toward (z0 x y0): want +opp_adduct moving toward +F (forward toward index!)
+        self.sign_across = 1.0 if (z0.cross(y0)).dot(F) >= 0.0 else -1.0
+
+        # Measure 4-finger rest fan & rest curl angles in (F, S, P)
+        for f in FINGERS:
+            d0, d1, d2 = (self.rest_dir_arm[n] for n in self.chain[f])
+            a0 = math.degrees(math.atan2(d0.dot(S), d0.dot(F)))
+            self.rest_alpha[f] = a0
+            # Rest flexion relative to palm plane F (for MCP) and previous segment (for PIP/DIP)
+            # Project onto each finger's vertical plane (ray_dir, P)
+            ray = (F * math.cos(math.radians(a0)) + S * math.sin(math.radians(a0))).normalized()
+            c0 = math.degrees(math.atan2(d0.dot(P), d0.dot(ray)))
+            c1 = math.degrees(math.atan2(d1.dot(P), d1.dot(ray)))
+            c2 = math.degrees(math.atan2(d2.dot(P), d2.dot(ray)))
+            self.rest_bend[f] = (c0, c1 - c0, c2 - c1)
+
+        # Measure skin capsule radii, true distal mesh tip lengths, + palm OBB from mesh vertices
+        self.radii = self._measure_radii()
+        self._measure_distal_tips()
+        self.palm_obb_h = self._measure_palm_obb()  # (center_h, axes_h, half) in hand-bone-local space!
+
+        # Compute CLOSED_ALPHA (parallel adducted ray angle: all 4 fingers aligned parallel to middle's ray,
+        # with tiny natural radial convergence toward middle so fingers kiss edge-to-edge without crossing)
+        mid_a = self.rest_alpha["middle"]
+        # Target slightly parallel (middle ~ 2 deg, slight radial/ulnar pull toward middle)
+        base_a = clamp(mid_a * 0.4, -4.0, 4.0)
+        self.closed_alpha = {
+            "index":  clamp(base_a + 1.5, self.rest_alpha["index"] - 24.0, self.rest_alpha["index"] + 24.0),
+            "middle": clamp(base_a + 0.0, self.rest_alpha["middle"] - 24.0, self.rest_alpha["middle"] + 24.0),
+            "ring":   clamp(base_a - 1.5, self.rest_alpha["ring"] - 24.0, self.rest_alpha["ring"] + 24.0),
+            "pinky":  clamp(base_a - 3.5, self.rest_alpha["pinky"] - 24.0, self.rest_alpha["pinky"] + 24.0),
+        }
+        # Note: ensure each closed_alpha is strictly within +-24.5 deg of rest_alpha (hand_limits SPREAD = 25 deg!)
+        for f in FINGERS:
+            if abs(self.closed_alpha[f] - self.rest_alpha[f]) > 24.0:
+                self.closed_alpha[f] = self.rest_alpha[f] + clamp(self.closed_alpha[f] - self.rest_alpha[f], -24.0, 24.0)
+
+    def _find_skinned_mesh(self, rig):
+        for o in bpy.data.objects:
+            if o.type == "MESH":
+                if o.parent == rig or any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers):
+                    return o
+        return None
+
+    def _measure_radii(self):
+        radii = {}
+        for d in ALL_DIGITS:
+            for idx, bname in enumerate(self.chain[d]):
+                radii[bname] = DEFAULT_RADII[d][idx]
+        if not self.mesh or not self.mesh.vertex_groups:
+            return radii
+        bones = self.rig.data.bones
+        vgs = {g.name: g.index for g in self.mesh.vertex_groups}
+        m_to_arm = self.rig.matrix_world.inverted() @ self.mesh.matrix_world
+        for d in ALL_DIGITS:
+            for idx, bname in enumerate(self.chain[d]):
+                gi = vgs.get(bname)
+                if gi is None:
+                    continue
+                b = bones[bname]
+                a = b.head_local
+                u = (b.tail_local - a)
+                L = u.length
+                if L < 1e-5:
+                    continue
+                un = u / L
+                ds = []
+                for v in self.mesh.data.vertices:
+                    w = 0.0
+                    for g in v.groups:
+                        if g.group == gi:
+                            w = g.weight
+                            break
+                    if w > 0.55:
+                        p = m_to_arm @ v.co
+                        t = (p - a).dot(un)
+                        if 0.15 * L <= t <= 0.85 * L:
+                            ds.append((p - (a + un * t)).length)
+                if len(ds) >= 6:
+                    ds.sort()
+                    # 35th percentile captures true lateral skin thickness without knuckle/web flare
+                    r_est = clamp(ds[int(len(ds) * 0.35)], 0.0045, 0.0115)
+                    radii[bname] = min(r_est, DEFAULT_RADII[d][idx] * 1.05)
+        return radii
+
+    def _measure_distal_tips(self):
+        """FBX leaf bones (*_03_*) copy *_02_* length instead of ending at the skin fingertip.
+        Measure real skin tip length and volar pad thickness directly from mesh vertices."""
+        self.tip_len = {d: self.seg_len[self.chain[d][2]] for d in ALL_DIGITS}
+        self.pad_r = {d: self.radii[self.chain[d][2]] for d in ALL_DIGITS}
+        if not self.mesh or not self.mesh.vertex_groups:
+            return
+        bones = self.rig.data.bones
+        vgs = {g.name: g.index for g in self.mesh.vertex_groups}
+        m2a = self.rig.matrix_world.inverted() @ self.mesh.matrix_world
+        for d in ALL_DIGITS:
+            bname = self.chain[d][2]
+            gi = vgs.get(bname)
+            if gi is None:
+                continue
+            b = bones[bname]
+            a = b.head_local
+            yn = self.rest_dir_arm[bname]
+            zn = self.rest_world_pad[bname]
+            max_y = 0.0
+            pad_ds = []
+            for v in self.mesh.data.vertices:
+                w = 0.0
+                for g in v.groups:
+                    if g.group == gi:
+                        w = g.weight
+                        break
+                if w > 0.50:
+                    rel = (m2a @ v.co) - a
+                    yv = rel.dot(yn)
+                    if yv > max_y:
+                        max_y = yv
+                    if yv > 0.005:
+                        zv = rel.dot(zn)
+                        if zv > 0.0:
+                            pad_ds.append((yv, zv))
+            if max_y > 0.008:
+                self.tip_len[d] = max_y
+                # Capsule segment stops 1 radius before the actual fingertip skin dome
+                self.seg_len[bname] = max(0.008, max_y - self.radii[bname])
+                # Volar pad skin thickness in the distal 50%..85% pad zone
+                zone = [zv for yv, zv in pad_ds if 0.50 * max_y <= yv <= 0.85 * max_y]
+                if len(zone) >= 4:
+                    zone.sort()
+                    self.pad_r[d] = clamp(zone[int(len(zone) * 0.85)], 0.0045, 0.011)
+
+    def _measure_palm_obb(self):
+        """Measure Palm OBB in hand-bone-local space from hand_l/r dominant vertices."""
+        bones = self.rig.data.bones
+        h_inv = self.hand_rest_inv
+        i1 = h_inv @ bones[self.scheme["finger"]("index", 1, self.side)].head_local
+        m1 = h_inv @ bones[self.scheme["finger"]("middle", 1, self.side)].head_local
+        p1 = h_inv @ bones[self.scheme["finger"]("pinky", 1, self.side)].head_local
+
+        f_max = m1.dot(self.F_h) - 0.008
+        f_min = 0.012
+        s_min = i1.dot(self.S_h) - 0.006
+        s_max = p1.dot(self.S_h) + 0.006
+        p_min = -0.014
+        p_max = 0.013
+
+        if self.mesh and self.mesh.vertex_groups and self.hand_bone in self.mesh.vertex_groups:
+            gi = self.mesh.vertex_groups[self.hand_bone].index
+            m_to_h = h_inv @ self.rig.matrix_world.inverted() @ self.mesh.matrix_world
+            ps = []
+            for v in self.mesh.data.vertices:
+                for g in v.groups:
+                    if g.group == gi and g.weight > 0.55:
+                        pt = m_to_h @ v.co
+                        fv = pt.dot(self.F_h)
+                        sv = pt.dot(self.S_h)
+                        if f_min <= fv <= f_max and s_min <= sv <= s_max:
+                            ps.append(pt.dot(self.P_h))
+                        break
+            if len(ps) >= 12:
+                ps.sort()
+                p_min = ps[int(len(ps) * 0.10)]
+                p_max = ps[int(len(ps) * 0.88)]
+
+        cf = 0.5 * (f_min + f_max)
+        cs = 0.5 * (s_min + s_max)
+        cp = 0.5 * (p_min + p_max)
+        center_h = self.F_h * cf + self.S_h * cs + self.P_h * cp
+        half = (max(0.01, 0.5 * (f_max - f_min)), max(0.01, 0.5 * (s_max - s_min)), max(0.005, 0.5 * (p_max - p_min)))
+        return center_h, (self.F_h, self.S_h, self.P_h), half
+
+    # ------------------------------------------------------------------ Anatomical Parameter -> Quaternions
+    def finger_quats_anat(self, fname, spread_deg, mcp_deg, pip_deg, dip_deg, spread_ref="closed"):
+        """Compute [q1, q2, q3] in each bone's anatomical frame B_anat (zero axial twist!).
+        spread_deg: anatomical fan relative to spread_ref ('closed' or 'rest'):
+          For spread_ref=='closed': 0 = closed parallel, - = toward thumb (-S), + = toward pinky (+S).
+        mcp/pip/dip_deg: true anatomical joint flexion angles from straight 0 deg (clamped to hand_limits).
+        """
+        r_mcp, r_pip, r_dip = self.rest_bend[fname]
+        mcp = clamp(mcp_deg, LIMITS["MCP"][0], LIMITS["MCP"][1])
+        pip = clamp(pip_deg, LIMITS["PIP"][0], LIMITS["PIP"][1])
+        dip = clamp(dip_deg, LIMITS["DIP"][0], LIMITS["DIP"][1])
+
+        base_a = self.closed_alpha[fname] if spread_ref == "closed" else self.rest_alpha[fname]
+        target_a = base_a + spread_deg
+        # Clamp spread within +-25 deg of rest_alpha (hand_limits SPREAD)
+        delta_a = clamp(target_a - self.rest_alpha[fname], -LIMITS["SPREAD"], LIMITS["SPREAD"])
+
+        # Pure untwisted MCP swing from rest direction to target direction in (F, S, P)
+        # In anatomical frame B_anat of bone 0: +X curls toward +Z (P); +Z swings around P!
+        b0 = self.chain[fname][0]
+        # Compute local spread axis sign: rotating +Z moves y_w toward +S or -S
+        rm3 = self.rig.data.bones[b0].matrix_local.to_3x3()
+        z0_w = self.rest_world_pad[b0]
+        y0_w = self.rest_dir_arm[b0]
+        # Right-hand rotation around +z0_w moves y0_w toward z0_w x y0_w
+        sz = 1.0 if (z0_w.cross(y0_w)).dot(self.S_arm) >= 0.0 else -1.0
+
+        q_mcp_raw = Quaternion(Vector((0, 0, 1)), math.radians(delta_a * sz)) @ Quaternion(Vector((1, 0, 0)), math.radians(mcp - r_mcp))
+        q1 = untwist_y(q_mcp_raw)
+        q2 = Quaternion(Vector((1, 0, 0)), math.radians(pip - r_pip))
+        q3 = Quaternion(Vector((1, 0, 0)), math.radians(dip - r_dip))
+        return [q1, q2, q3]
+
+    def thumb_quats_anat(self, palmar_abd, opp_adduct, pronation_roll, mcp_deg, ip_deg):
+        """Compute [q1, q2, q3] for thumb in anatomical frame B_anat.
+        - palmar_abd (+deg): lifts thumb out in front of palm (+P).
+        - opp_adduct (+deg): swings thumb across toward fingers (+S); negative abducts radially (-S).
+        - pronation_roll (+deg): rotates thumb pad to face fingers ([-10..+55]).
+        - mcp_deg ([0..55]), ip_deg ([0..75]): 1-DOF flexion toward volar pad.
+        """
+        # Enforce spherical 64.5 deg CMC cone
+        cone = math.hypot(palmar_abd, opp_adduct)
+        max_cone = LIMITS["THUMB_CONE"] - 0.5
+        if cone > max_cone and cone > 1e-6:
+            sc = max_cone / cone
+            palmar_abd *= sc
+            opp_adduct *= sc
+        roll = clamp(pronation_roll, LIMITS["THUMB_ROLL"][0], LIMITS["THUMB_ROLL"][1])
+        mcp = clamp(mcp_deg, LIMITS["THUMB_MCP"][0], LIMITS["THUMB_MCP"][1])
+        ip = clamp(ip_deg, LIMITS["THUMB_IP"][0], LIMITS["THUMB_IP"][1])
+
+        q_sw = untwist_y(
+            Quaternion(Vector((1, 0, 0)), math.radians(palmar_abd))
+            @ Quaternion(Vector((0, 0, 1)), math.radians(self.sign_across * opp_adduct))
+        )
+        q_roll = Quaternion(Vector((0, 1, 0)), math.radians(self.sign_pron * roll))
+        q1 = (q_sw @ q_roll).normalized()
+        q2 = Quaternion(Vector((1, 0, 0)), math.radians(mcp))
+        q3 = Quaternion(Vector((1, 0, 0)), math.radians(ip))
+        return [q1, q2, q3]
+
+    def anat_to_deform_quat(self, bname, q_anat):
+        return (self.q_B[bname] @ q_anat @ self.q_B_inv[bname]).normalized()
+
+    def deform_to_anat_quat(self, bname, q_deform):
+        return (self.q_B_inv[bname] @ q_deform @ self.q_B[bname]).normalized()
+
+    # ------------------------------------------------------------------ Pure-Math Depsgraph-Free FK
+    def fk_from_anat_quats(self, anat_quats, hand_matrix=None):
+        """Fast pure-math FK in armature space (or world space if hand_matrix is world matrix of hand_l/r).
+        anat_quats: dict[digit] -> [q1, q2, q3] in anatomical frame.
+        Returns dict with per-digit segments [(head, tail, radius, bname)], pad_p, pad_n, palm_obb.
+        """
+        M_hand = hand_matrix.copy() if hand_matrix is not None else self.hand_rest.copy()
+        res = {"segments": {}, "pad_p": {}, "pad_n": {}, "bones_m": {}}
+        for d in ALL_DIGITS:
+            qs = anat_quats.get(d) or [Quaternion(), Quaternion(), Quaternion()]
+            parent_m = M_hand
+            segs = []
+            for idx, bname in enumerate(self.chain[d]):
+                q_def = self.anat_to_deform_quat(bname, qs[idx])
+                M_b = parent_m @ self.rest_local_from_parent[bname] @ q_def.to_matrix().to_4x4()
+                head = M_b.translation.copy()
+                m3 = M_b.to_3x3()
+                y_dir = (m3 @ Vector((0, 1, 0))).normalized()
+                tail = head + y_dir * self.seg_len[bname]
+                r = self.radii[bname]
+                segs.append((head, tail, r, bname))
+                res["bones_m"][bname] = M_b
+                if idx == 2:
+                    # Volar pad normal & distal skin pad center (on fingerprint pad ~72% of real tip_len, out by real pad_r)
+                    pad_local = self.B_anat[bname] @ Vector((0, 0, 1))
+                    pad_n = (m3 @ pad_local).normalized()
+                    pad_p = head + y_dir * (self.tip_len[d] * 0.72) + pad_n * self.pad_r[d]
+                    res["pad_p"][d] = pad_p
+                    res["pad_n"][d] = pad_n
+                parent_m = M_b
+            res["segments"][d] = segs
+
+        # Transform palm OBB into same space as M_hand
+        ch, axes_h, half = self.palm_obb_h
+        hm3 = M_hand.to_3x3()
+        res["palm_obb"] = (M_hand @ ch, tuple((hm3 @ ax).normalized() for ax in axes_h), half)
+        res["hand_frame"] = (
+            M_hand.translation.copy(),
+            (hm3 @ self.F_h).normalized(),
+            (hm3 @ self.S_h).normalized(),
+            (hm3 @ self.P_h).normalized(),
+        )
+        return res
+
+    def fk_from_live_rig(self, use_world=False):
+        """Read current live pose from self.rig (supports both CTRL_<Digit> and raw deform bones)."""
+        anat_quats = {}
+        for d in ALL_DIGITS:
+            qs = []
+            for idx, dname in enumerate(self.chain[d], start=1):
+                bname, is_ctrl = resolve_digit_bone(self.rig, self.scheme, d, idx, self.side)
+                if bname is None:
+                    qs.append(Quaternion())
+                    continue
+                q_loc = get_bone_quat(self.rig.pose.bones[bname])
+                qs.append(q_loc if is_ctrl else self.deform_to_anat_quat(dname, q_loc))
+            anat_quats[d] = qs
+        pb_h = self.rig.pose.bones[self.hand_bone]
+        M_h = (self.rig.matrix_world @ pb_h.matrix) if use_world else pb_h.matrix.copy()
+        return self.fk_from_anat_quats(anat_quats, hand_matrix=M_h), anat_quats
+
+    # ------------------------------------------------------------------ Sub-Millisecond Capsule Collision Engine
+    def check_collisions(self, fk, moving_digit=None, ignore_pairs=None, prop_obbs=None, margin=0.0003):
+        """Check all 10 digit-digit capsule pairs + 5 digits vs Palm OBB + optional prop OBBs.
+        Returns (worst_overlap_m, hit_dict_or_None).
+        hit_dict: {'moving': str, 'blocker': str, 'overlap_mm': float, 'point': Vector, 'hint': str}
+        """
+        ignore = set(ignore_pairs or ())
+        worst = 0.0
+        best_hit = None
+
+        def record(ov, d_a, b_name, pt, hint):
+            nonlocal worst, best_hit
+            if ov > worst:
+                worst = ov
+                best_hit = {
+                    "moving": d_a,
+                    "blocker": b_name,
+                    "overlap_mm": round(ov * 1000.0, 2),
+                    "point": pt.copy(),
+                    "hint": hint,
+                }
+
+        # 1. All 10 digit-digit pairs
+        for i in range(len(ALL_DIGITS)):
+            da = ALL_DIGITS[i]
+            for j in range(i + 1, len(ALL_DIGITS)):
+                db = ALL_DIGITS[j]
+                if (da, db) in ignore or (db, da) in ignore:
+                    continue
+                if moving_digit and moving_digit not in (da, db):
+                    continue
+                is_adj = abs(i - j) == 1 and da != "thumb"
+                segs_a = fk["segments"][da]
+                segs_b = fk["segments"][db]
+                for ia, (a0, a1, ra, _) in enumerate(segs_a):
+                    for ib, (b0, b1, rb, _) in enumerate(segs_b):
+                        # Skip shared knuckle web (proximal-proximal of adjacent fingers)
+                        if is_adj and ia == 0 and ib == 0:
+                            continue
+                        # Skip thumb_01 vs index_01 web
+                        if da == "thumb" and db == "index" and ia == 0 and ib == 0:
+                            continue
+                        # Trim ends slightly on proximal bones to avoid knuckle-base false positives
+                        sa0 = a0.lerp(a1, 0.22) if ia == 0 else a0
+                        sb0 = b0.lerp(b1, 0.22) if ib == 0 else b0
+                        pa, pb, dist = seg_seg_closest(sa0, a1, sb0, b1)
+                        # Slight radius allowance on tight side-by-side contact
+                        ov = (ra + rb - margin) - dist
+                        if ov > 0.0:
+                            mov = moving_digit or da
+                            blk = db if mov == da else da
+                            record(
+                                ov, mov, blk.capitalize(), (pa + pb) * 0.5,
+                                f"BLOCKED: {mov.capitalize()} hit {blk.capitalize()} — move {blk.capitalize()} out of the way to rotate further"
+                            )
+
+        # 2. Digits (segments 02 & 03) vs Palm OBB
+        pc, paxes, phalf = fk["palm_obb"]
+        for d in ALL_DIGITS:
+            if moving_digit and moving_digit != d:
+                continue
+            if (d, "palm") in ignore:
+                continue
+            segs = fk["segments"][d]
+            start_i = 2 if d == "thumb" else 1
+            for ia in range(start_i, 3):
+                a0, a1, ra, _ = segs[ia]
+                sd, pt_seg, pt_obb = seg_obb_dist(a0, a1, pc, paxes, phalf)
+                ov = (ra - margin) - sd
+                if ov > 0.0:
+                    record(
+                        ov, d, "Palm", pt_obb,
+                        f"BLOCKED: {d.capitalize()} hit Palm skin — max curl depth reached"
+                    )
+
+        # 3. Optional Held Prop OBBs (e.g. Matchbox)
+        for pname, (oc, oaxes, ohalf) in (prop_obbs or []):
+            for d in ALL_DIGITS:
+                if moving_digit and moving_digit != d:
+                    continue
+                if (d, pname) in ignore:
+                    continue
+                for ia, (a0, a1, ra, _) in enumerate(fk["segments"][d]):
+                    sd, pt_seg, pt_obb = seg_obb_dist(a0, a1, oc, oaxes, ohalf)
+                    ov = (ra - 0.0012) - sd  # allow up to 1.2 mm soft press on held prop
+                    if ov > 0.0:
+                        record(
+                            ov, d, pname, pt_obb,
+                            f"BLOCKED: {d.capitalize()} hit {pname} — move {pname} or uncurl {d.capitalize()}"
+                        )
+
+        return worst, best_hit
+
+    # ------------------------------------------------------------------ Fast Depsgraph-Free 5-DOF ThumbSolver
+    def solve_thumb_to_target(
+        self,
+        target_p,
+        target_face,
+        finger_anat_quats,
+        hand_matrix=None,
+        ignore_digits=(),
+        avoid_palm=True,
+        seeds=None,
+        iters=55,
+    ):
+        """Pure-math 5-DOF ThumbSolver (~5 ms): places thumb distal pad skin onto target_p
+        with pad normal facing target_face, avoiding capsule overlap with other fingers & palm.
+        Returns (best_thumb_params_dict, metrics_dict).
+        """
+        target_p = Vector(target_p)
+        target_face = Vector(target_face).normalized() if target_face is not None else None
+        qmap = dict(finger_anat_quats)
+        ignore_pairs = {("thumb", d) for d in ignore_digits}
+        if not avoid_palm:
+            ignore_pairs.add(("thumb", "palm"))
+
+        def eval_x(x):
+            qmap["thumb"] = self.thumb_quats_anat(*x)
+            fk = self.fk_from_anat_quats(qmap, hand_matrix=hand_matrix)
+            p = fk["pad_p"]["thumb"]
+            n = fk["pad_n"]["thumb"]
+            dist = (p - target_p).length
+            # Position error (strong weight; 1 mm = 1.0^2)
+            cost = (dist / 0.0025) ** 2
+            # Pad normal alignment
+            if target_face is not None:
+                cost += 8.0 * (1.0 - n.dot(target_face)) ** 2
+                if n.dot(target_face) < 0.70:
+                    cost += 20.0 * (0.70 - n.dot(target_face)) ** 2
+            # Capsule collision penalty against non-ignored digits & palm
+            ov, _ = self.check_collisions(fk, moving_digit="thumb", ignore_pairs=ignore_pairs, margin=0.0002)
+            if ov > 0.0:
+                cost += 120.0 * (ov / 0.002) ** 2
+            # Soft aesthetic range preference (stay well inside limits)
+            cone = math.hypot(x[0], x[1])
+            if cone > 62.0:
+                cost += 2.0 * (cone - 62.0) ** 2
+            return cost, dist, (n.dot(target_face) if target_face is not None else 1.0), ov
+
+        default_seeds = [
+            [0.0, 35.0, 48.0, 10.0, 12.0],
+            [12.0, 32.0, 50.0, 16.0, 20.0],
+            [-12.0, 38.0, 45.0, 18.0, 22.0],
+            [28.0, 28.0, 38.0, 22.0, 24.0],
+            [20.0, 24.0, 16.0, 16.0, 12.0],
+            [36.0, 28.0, 44.0, 34.0, 44.0],
+            [20.0, -15.0, 26.0, 14.0, 14.0],
+            [10.0, 8.0, 12.0, 10.0, 8.0],
+        ]
+        bounds = [(-60.0, 64.0), (-60.0, 64.0), (-9.5, 54.5), (0.5, 54.5), (0.5, 74.5)]
+        best = None
+        for s0 in (seeds or default_seeds):
+            x = [clamp(s0[i], bounds[i][0], bounds[i][1]) for i in range(5)]
+            c, dist, dot_v, ov = eval_x(x)
+            step = 10.0
+            for _ in range(iters):
+                improved = False
+                for i in range(5):
+                    for sgn in (1.0, -1.0):
+                        y = list(x)
+                        y[i] = clamp(y[i] + sgn * step, bounds[i][0], bounds[i][1])
+                        # Keep CMC inside 64.5 deg cone
+                        cone = math.hypot(y[0], y[1])
+                        if cone > 64.5:
+                            sc = 64.5 / cone
+                            y[0] *= sc
+                            y[1] *= sc
+                        cy, dy, doty, ovy = eval_x(y)
+                        if cy < c - 1e-6:
+                            x, c, dist, dot_v, ov = y, cy, dy, doty, ovy
+                            improved = True
+                if not improved:
+                    step *= 0.5
+                    if step < 0.25:
+                        break
+            if best is None or c < best[0]:
+                best = (c, x, dist, dot_v, ov)
+
+        _, bx, bdist, bdot, bov = best
+        params = {
+            "palmar_abd": round(bx[0], 2),
+            "opp_adduct": round(bx[1], 2),
+            "pronation_roll": round(bx[2], 2),
+            "mcp": round(bx[3], 2),
+            "ip": round(bx[4], 2),
+        }
+        metrics = {
+            "gap_mm": round(bdist * 1000.0, 2),
+            "facing_dot": round(bdot, 3),
+            "capsule_ovlp_mm": round(bov * 1000.0, 2),
+        }
+        return params, metrics
+
+    # ------------------------------------------------------------------ Lossless Pose Capture & ROM Verifier
+    def capture_pose_from_rig(self):
+        """Extract handedness-invariant v3 pose dict from current live rig pose."""
+        _, anat_quats = self.fk_from_live_rig(use_world=False)
+        fingers_out = {}
+        for f in FINGERS:
+            q1, q2, q3 = anat_quats[f]
+            r_mcp, r_pip, r_dip = self.rest_bend[f]
+            # Extract spread & mcp from q1 in anatomical frame
+            b0 = self.chain[f][0]
+            z0_w = self.rest_world_pad[b0]
+            y0_w = self.rest_dir_arm[b0]
+            sz = 1.0 if (z0_w.cross(y0_w)).dot(self.S_arm) >= 0.0 else -1.0
+            e1 = q1.to_euler("ZXY")
+            delta_a = math.degrees(e1.z) * sz
+            mcp = r_mcp + math.degrees(e1.x)
+            pip = r_pip + math.degrees(q2.to_euler("XYZ").x)
+            dip = r_dip + math.degrees(q3.to_euler("XYZ").x)
+            spread_closed = (self.rest_alpha[f] + delta_a) - self.closed_alpha[f]
+            fingers_out[f] = {
+                "spread": round(spread_closed, 2),
+                "mcp": round(mcp, 2),
+                "pip": round(pip, 2),
+                "dip": round(dip, 2),
+            }
+
+        qt0, qt1, qt2 = anat_quats["thumb"]
+        q_sw, roll_rad = swing_twist_y(qt0)
+        e_sw = q_sw.to_euler("XZY")
+        thumb_out = {
+            "palmar_abd": round(math.degrees(e_sw.x), 2),
+            "opp_adduct": round(math.degrees(e_sw.z) * self.sign_across, 2),
+            "pronation_roll": round(math.degrees(roll_rad) * self.sign_pron, 2),
+            "mcp": round(math.degrees(qt1.to_euler("XYZ").x), 2),
+            "ip": round(math.degrees(qt2.to_euler("XYZ").x), 2),
+        }
+        return {"spread_ref": "closed", "fingers": fingers_out, "thumb": thumb_out}
+
+    def pose_dict_to_anat_quats(self, pose_dict, rig_tag=None):
+        """Convert v3 (or legacy v2) preset dict into {digit: [q1, q2, q3]} in anatomical space."""
+        # Prefer exact rig_solved override if present for this rig & side
+        src = pose_dict
+        if rig_tag and "rig_solved" in pose_dict:
+            rs = pose_dict["rig_solved"].get(rig_tag, {}).get(self.side)
+            if rs:
+                src = rs
+
+        spread_ref = src.get("spread_ref", pose_dict.get("spread_ref", "closed"))
+        fdict = src.get("fingers", pose_dict.get("fingers"))
+        tdict = src.get("thumb", pose_dict.get("thumb", {}))
+
+        quats = {}
+        for f in FINGERS:
+            fd = (fdict or pose_dict).get(f, {})
+            quats[f] = self.finger_quats_anat(
+                f,
+                fd.get("spread", 0.0),
+                fd.get("mcp", 0.0),
+                fd.get("pip", 0.0),
+                fd.get("dip", 0.0),
+                spread_ref=spread_ref,
+            )
+
+        if "palmar_abd" in tdict:
+            quats["thumb"] = self.thumb_quats_anat(
+                tdict.get("palmar_abd", 0.0),
+                tdict.get("opp_adduct", 0.0),
+                tdict.get("pronation_roll", 0.0),
+                tdict.get("mcp", 0.0),
+                tdict.get("ip", 0.0),
+            )
+        else:
+            # Legacy v2 fallback
+            cmc = tdict.get("cmc", [0.0, 0.0, 0.0])
+            quats["thumb"] = self.thumb_quats_anat(cmc[0], cmc[2], cmc[1], tdict.get("mcp", 0.0), tdict.get("ip", 0.0))
+        return quats
+
+    def measure_rom_violations(self, eps=0.8):
+        """Audit live rig pose against AAOS limits (hand_limits.py). Returns list of violation strings."""
+        violations = []
+        _, anat_quats = self.fk_from_live_rig(use_world=False)
+        for f in FINGERS:
+            q1, q2, q3 = anat_quats[f]
+            r_mcp, r_pip, r_dip = self.rest_bend[f]
+            _, tw1 = swing_twist_y(q1)
+            if abs(math.degrees(tw1)) > LIMITS["TWIST"] + eps:
+                violations.append(f"{f}_{self.side} MCP twist {math.degrees(tw1):.1f}")
+            e1 = q1.to_euler("ZXY")
+            mcp = r_mcp + math.degrees(e1.x)
+            if not (LIMITS["MCP"][0] - eps <= mcp <= LIMITS["MCP"][1] + eps):
+                violations.append(f"{f}_{self.side} MCP {mcp:.1f}")
+            if mcp < 70.0 and abs(math.degrees(e1.z)) > LIMITS["SPREAD"] + eps:
+                violations.append(f"{f}_{self.side} spread {math.degrees(e1.z):.1f}")
+            for jname, qj, rj, lim in (("PIP", q2, r_pip, LIMITS["PIP"]), ("DIP", q3, r_dip, LIMITS["DIP"])):
+                ej = qj.to_euler("XYZ")
+                ang = rj + math.degrees(ej.x)
+                if not (lim[0] - eps <= ang <= lim[1] + eps):
+                    violations.append(f"{f}_{self.side} {jname} {ang:.1f}")
+                if abs(math.degrees(ej.y)) > 1.5 or abs(math.degrees(ej.z)) > 1.5:
+                    violations.append(f"{f}_{self.side} {jname} off-hinge ({math.degrees(ej.y):.1f},{math.degrees(ej.z):.1f})")
+
+        qt0, qt1, qt2 = anat_quats["thumb"]
+        q_sw, roll_rad = swing_twist_y(qt0)
+        y_rot = q_sw @ Vector((0, 1, 0))
+        cone = math.degrees(Vector((0, 1, 0)).angle(y_rot))
+        roll = math.degrees(roll_rad) * self.sign_pron
+        if cone > LIMITS["THUMB_CONE"] + eps:
+            violations.append(f"thumb_{self.side} CMC cone {cone:.1f}")
+        if not (LIMITS["THUMB_ROLL"][0] - eps <= roll <= LIMITS["THUMB_ROLL"][1] + eps):
+            violations.append(f"thumb_{self.side} CMC roll {roll:.1f}")
+        for jname, qj, lim in (("MCP", qt1, LIMITS["THUMB_MCP"]), ("IP", qt2, LIMITS["THUMB_IP"])):
+            ej = qj.to_euler("XYZ")
+            ang = math.degrees(ej.x)
+            if not (lim[0] - eps <= ang <= lim[1] + eps):
+                violations.append(f"thumb_{self.side} {jname} {ang:.1f}")
+            if abs(math.degrees(ej.y)) > 1.5 or abs(math.degrees(ej.z)) > 1.5:
+                violations.append(f"thumb_{self.side} {jname} off-hinge ({math.degrees(ej.y):.1f},{math.degrees(ej.z):.1f})")
+        return violations
+
+    def verify_grip_physics(self, fk_w, prop_obb, prop_type="box", mu=0.65):
+        """Verify whether the hand physically holds the prop under gravity without clipping.
+        Checks:
+          1) Real volar-pad contact distance (catches floating fingers)
+          2) Volar-pad normal alignment (catches sideways / nail-side thumb or fingers)
+          3) Phalanx capsule penetration into prop (catches mesh clipping)
+          4) Opposing normal force-closure & gravity support (catches drops/tipping)
+        """
+        c_w, axes, half = prop_obb
+        ax_x, ax_y, ax_z = axes
+        hx, hy, hz = half
+
+        def _closest_on_prop(pt):
+            rel = pt - c_w
+            lx, ly, lz = rel.dot(ax_x), rel.dot(ax_y), rel.dot(ax_z)
+            # For matchstick, use real wooden shaft half-thickness (1.2 mm) away from the red match head
+            eff_hx, eff_hy = (0.0012, 0.0012) if (prop_type == "match" and lz < hz - 0.006) else (hx, hy)
+            cx = clamp(lx, -eff_hx, eff_hx)
+            cy = clamp(ly, -eff_hy, eff_hy)
+            cz = clamp(lz, -hz, hz)
+            inside = (abs(lx) <= eff_hx and abs(ly) <= eff_hy and abs(lz) <= hz)
+            if not inside:
+                q_w = c_w + ax_x * cx + ax_y * cy + ax_z * cz
+                diff = q_w - pt
+                dist = diff.length
+                n_push = diff.normalized() if dist > 1e-6 else (c_w - pt).normalized()
+                return q_w, dist, n_push
+            # Inside: push out along nearest face
+            dx, dy, dz = eff_hx - abs(lx), eff_hy - abs(ly), hz - abs(lz)
+            if dx <= dy and dx <= dz:
+                sgn = 1.0 if lx >= 0 else -1.0
+                q_w = c_w + ax_x * (sgn * eff_hx) + ax_y * ly + ax_z * lz
+                n_push = -ax_x * sgn
+                return q_w, -dx, n_push
+            elif dy <= dx and dy <= dz:
+                sgn = 1.0 if ly >= 0 else -1.0
+                q_w = c_w + ax_x * lx + ax_y * (sgn * eff_hy) + ax_z * lz
+                n_push = -ax_y * sgn
+                return q_w, -dy, n_push
+            else:
+                sgn = 1.0 if lz >= 0 else -1.0
+                q_w = c_w + ax_x * lx + ax_y * ly + ax_z * (sgn * hz)
+                n_push = -ax_z * sgn
+                return q_w, -dz, n_push
+
+        per_digit = {}
+        active_contacts = []
+        failures = []
+        max_pen_mm = 0.0
+
+        for d in ALL_DIGITS:
+            pad_p = fk_w["pad_p"][d]
+            pad_n = fk_w["pad_n"][d].normalized()
+            q_surf, sd_pad, n_push = _closest_on_prop(pad_p)
+            gap_mm = max(0.0, sd_pad * 1000.0)
+            pad_dot = float(pad_n.dot(n_push))
+
+            # Sample all 3 phalanx capsules for worst penetration
+            digit_pen_mm = 0.0
+            for (h_p, t_p, rad, _bname) in fk_w["segments"][d]:
+                for frac in (0.25, 0.5, 0.75, 1.0):
+                    sp = h_p.lerp(t_p, frac)
+                    _, sd_s, _ = _closest_on_prop(sp)
+                    pen = (rad - sd_s) * 1000.0
+                    # Allow natural skin compression up to 1.5mm on distal pad; flag deeper penetration
+                    if pen > digit_pen_mm:
+                        digit_pen_mm = pen
+            # Distal pad contact itself has ~rad overlap when touching; measure center-to-surface penetration minus skin squish (1.8mm)
+            raw_pen_mm = max(0.0, digit_pen_mm - 1.8)
+            if raw_pen_mm > max_pen_mm:
+                max_pen_mm = raw_pen_mm
+
+            is_touching = (sd_pad * 1000.0 <= 2.5) and (raw_pen_mm <= 2.5)
+            is_pad_aligned = pad_dot >= 0.45
+            is_active = is_touching and is_pad_aligned
+            if is_active:
+                active_contacts.append((d, n_push, q_surf, pad_dot))
+
+            per_digit[d] = {
+                "gap_mm": round(gap_mm, 2),
+                "pen_mm": round(raw_pen_mm, 2),
+                "pad_dot": round(pad_dot, 2),
+                "push_normal": [round(v, 3) for v in n_push],
+                "active_contact": is_active,
+            }
+            if raw_pen_mm > 2.5:
+                failures.append(f"CLIPPING: {d} penetrates {prop_type} by {raw_pen_mm:.1f} mm")
+            elif sd_pad * 1000.0 <= 3.0 and not is_pad_aligned:
+                failures.append(f"BAD PAD ANGLE: {d} is near {prop_type} but inner pad faces away (dot={pad_dot:.2f} < 0.45)")
+
+        # Compute opposing normal score among active contacts
+        opposing_dot = 1.0
+        for i in range(len(active_contacts)):
+            for j in range(i + 1, len(active_contacts)):
+                dt = float(active_contacts[i][1].dot(active_contacts[j][1]))
+                if dt < opposing_dot:
+                    opposing_dot = dt
+
+        active_names = [a[0] for a in active_contacts]
+        has_upward_support = any(a[1].z >= 0.40 for a in active_contacts)
+        has_downward_clamp = any(a[1].z <= -0.30 for a in active_contacts)
+
+        if prop_type == "match":
+            th_ok = per_digit["thumb"]["active_contact"]
+            ix_ok = per_digit["index"]["active_contact"]
+            if not th_ok:
+                failures.append(f"NO THUMB PINCH: thumb gap={per_digit['thumb']['gap_mm']}mm, pad_dot={per_digit['thumb']['pad_dot']}")
+            if not ix_ok:
+                failures.append(f"NO INDEX PINCH: index gap={per_digit['index']['gap_mm']}mm, pad_dot={per_digit['index']['pad_dot']}")
+            if th_ok and ix_ok:
+                n_th = Vector(per_digit["thumb"]["push_normal"])
+                n_ix = Vector(per_digit["index"]["push_normal"])
+                pinch_opp = float(n_th.dot(n_ix))
+                if pinch_opp > -0.45:
+                    failures.append(f"WEAK PINCH: thumb & index not opposing each other (dot={pinch_opp:.2f}, need <= -0.45)")
+            holds_gravity = th_ok and ix_ok and (opposing_dot <= -0.45)
+        else:
+            # Box hold: requires either bottom support (pushing UP) OR strong opposing friction pinch (dot <= -0.80)
+            strong_friction_pinch = (opposing_dot <= -0.80) and (len(active_names) >= 2)
+            if not (has_upward_support or strong_friction_pinch):
+                failures.append("GRAVITY FAIL: box needs upward bottom support OR strong opposing pinch (dot <= -0.80)")
+            if not (has_downward_clamp or opposing_dot <= -0.45):
+                failures.append("NO OPPOSING CLAMP: box needs opposing upper/back finger force against thumb")
+            if len(active_names) < 2:
+                failures.append(f"INSUFFICIENT CONTACTS: only {len(active_names)} active pad contacts ({active_names}), need >= 2")
+            holds_gravity = (has_upward_support or strong_friction_pinch) and (has_downward_clamp or opposing_dot <= -0.45) and len(active_names) >= 2
+
+        passed = holds_gravity and (len(failures) == 0)
+        return {
+            "passed": passed,
+            "prop_type": prop_type,
+            "holds_under_gravity": holds_gravity,
+            "active_contacts": active_names,
+            "opposing_dot": round(opposing_dot, 3),
+            "max_pen_mm": round(max_pen_mm, 2),
+            "per_digit": per_digit,
+            "failures": failures,
+        }
+
+
+# Simple cache per (rig.name, side)
+_MODEL_CACHE = {}
+
+
+def get_hand_model(rig, side, force_rebuild=False):
+    key = (rig.name, side, len(rig.data.bones))
+    if force_rebuild or key not in _MODEL_CACHE:
+        _MODEL_CACHE[key] = HandModel(rig, side)
+    return _MODEL_CACHE[key]
+
+
+def clear_model_cache():
+    _MODEL_CACHE.clear()
