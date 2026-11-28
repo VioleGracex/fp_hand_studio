@@ -1,7 +1,7 @@
 bl_info = {
     "name": "FP Hand Studio",
     "author": "Ouiki / Parsewave Pipeline",
-    "version": (2, 0, 0),
+    "version": (2, 0, 4),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar (N) > FP Hand Studio",
     "description": "Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard (blocks overlap & guides which finger to move), clamped wrist sliders, Unity gizmos, and 1-click UE5 FBX bake & export.",
@@ -110,10 +110,22 @@ def measure_hand_frame(rig, scheme, side):
 
 
 def _rig_tag(rig):
-    # Identify MakeHuman SK_RuthArmsMH rigs so exact rig_solved overrides engage
-    if "hand_l" in rig.data.bones and "thumb_03_l" in rig.data.bones:
+    # Only engage SK_RuthArmsMH overrides for Ruth rigs (never other UE5 rigs like CleanerArms_Rig!)
+    if rig and "ruth" in rig.name.lower() and "hand_l" in rig.data.bones and "thumb_03_l" in rig.data.bones:
         return "SK_RuthArmsMH"
     return None
+
+
+def _true_arm_length(rig, side):
+    """Joint-to-joint rest arm length in world meters (immune to disconnected FBX stub tails)."""
+    bones = rig.data.bones
+    ub = bones.get(f"upperarm_{side}")
+    lb = bones.get(f"lowerarm_{side}")
+    hb = bones.get(f"hand_{side}")
+    if ub and lb and hb:
+        w = rig.matrix_world
+        return ((w @ lb.head_local) - (w @ ub.head_local)).length + ((w @ hb.head_local) - (w @ lb.head_local)).length
+    return 0.55
 
 
 def apply_pose_to_hand(rig, pose_dict, side, blend=1.0, keyframe=False):
@@ -166,7 +178,7 @@ def get_control_bones(rig):
         n = pb.name
         if n.startswith(("CTRL_Wrist_Limit_", "CTRL_Hand_Offset_")) or "_Offset_" in n:
             continue
-        if n.startswith(("CTRL_Hand_", "CTRL_Elbow_")) or n in ("box_l", "match_r"):
+        if n.startswith(("CTRL_Hand_", "CTRL_Elbow_", "CTRL_Bicep_")) or n in ("box_l", "match_r", "mop_r"):
             out.append(pb)
         elif has_ctrl_digits and n in ctrl_digits:
             out.append(pb)
@@ -1680,6 +1692,8 @@ class VIEW3D_PT_FPHS_ControlsPhysics(bpy.types.Panel):
         op = row.operator("fphs.select_control", text="L Elbow"); op.bone_name = "CTRL_Elbow_L"
         op = row.operator("fphs.select_control", text="R Elbow"); op.bone_name = "CTRL_Elbow_R"
         row = gbox.row(align=True)
+        op = row.operator("fphs.select_control", text="L Bicep"); op.bone_name = "CTRL_Bicep_L"
+        op = row.operator("fphs.select_control", text="R Bicep"); op.bone_name = "CTRL_Bicep_R"
         op = row.operator("fphs.select_control", text="Box"); op.bone_name = "box_l"
         op = row.operator("fphs.select_control", text="Match"); op.bone_name = "match_r"
 
@@ -1736,8 +1750,252 @@ class VIEW3D_PT_FPHS_Export(bpy.types.Panel):
         row.prop(props, "save_side", expand=True)
         row.operator("fphs.save_custom_pose", text="+ Save Pose", icon="ADD")
         layout.separator()
+        layout.operator("fphs.normalize_imported_rig", text="Fix / Normalize Imported FP Rig", icon="ARMATURE_DATA")
         op = layout.operator("fphs.bake_export_ue5", text="Bake & Export Active Clip (UE5)", icon="EXPORT"); op.export_all = False
         op = layout.operator("fphs.bake_export_ue5", text="Bake & Export All Clips (UE5)", icon="FILE_FOLDER"); op.export_all = True
+
+
+class FPHS_OT_NormalizeImportedRig(bpy.types.Operator):
+    bl_idname = "fphs.normalize_imported_rig"
+    bl_label = "Fix / Normalize Imported FP Rig"
+    bl_description = "Normalize imported FP hand rig to Scale 1.0, fix disconnected IK tails, align knuckle-line finger rolls & ROM limits, and enter Pose Mode"
+
+    def execute(self, context):
+        rig = get_active_rig(context)
+        if not rig:
+            self.report({"WARNING"}, "No active armature found.")
+            return {"CANCELLED"}
+
+        prev_mode = rig.mode
+        if prev_mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+        # 1. Apply non-unit object scale (e.g. 0.01 UE5 cm FBX) to 1.000 on rig + skinned meshes
+        if max(abs(x - 1.0) for x in rig.scale) > 1e-4:
+            bpy.ops.object.select_all(action="DESELECT")
+            rig.select_set(True)
+            for obj in bpy.data.objects:
+                if obj.type == "MESH" and (obj.parent == rig or any(m.type == "ARMATURE" and m.object == rig for m in obj.modifiers)):
+                    obj.select_set(True)
+            context.view_layer.objects.active = rig
+            bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+            context.view_layer.update()
+
+        saved_act = rig.animation_data.action if rig.animation_data else None
+        if rig.animation_data:
+            rig.animation_data.action = None
+        for pb in rig.pose.bones:
+            pb.location = (0, 0, 0)
+            pb.rotation_quaternion = (1, 0, 0, 0)
+            pb.rotation_euler = (0, 0, 0)
+            pb.scale = (1, 1, 1)
+        context.view_layer.update()
+
+        bpy.ops.object.select_all(action="DESELECT")
+        rig.select_set(True)
+        context.view_layer.objects.active = rig
+        bpy.ops.object.mode_set(mode="EDIT")
+        eb = rig.data.edit_bones
+        needs_bridge = {}
+        arm_lengths = {}
+        elbow_rest_flex = {}
+        _sh_mid = ((eb["upperarm_l"].head + eb["upperarm_r"].head) * 0.5) if ("upperarm_l" in eb and "upperarm_r" in eb) else Vector()
+        for s in ("l", "r"):
+            S = s.upper()
+            if f"upperarm_{s}" not in eb or f"lowerarm_{s}" not in eb or f"hand_{s}" not in eb:
+                continue
+            ub, lb, hb = eb[f"upperarm_{s}"], eb[f"lowerarm_{s}"], eb[f"hand_{s}"]
+            arm_lengths[s] = (lb.head - ub.head).length + (hb.head - lb.head).length
+            needs_bridge[s] = True
+            u_dir = (lb.head - ub.head).normalized()
+            l_dir = (hb.head - lb.head).normalized()
+            z_flex_u = (l_dir - u_dir * l_dir.dot(u_dir))
+            z_flex_u = z_flex_u.normalized() if z_flex_u.length > 1e-3 else Vector((0.0, -1.0, 0.0))
+            z_flex_l = ((-u_dir) - l_dir * (-u_dir).dot(l_dir))
+            z_flex_l = z_flex_l.normalized() if z_flex_l.length > 1e-3 else z_flex_u
+            elbow_rest_flex[s] = math.degrees(math.acos(hk.clamp(u_dir.dot(l_dir), -1.0, 1.0)))
+
+            sa = eb.get(f"Shoulder_Anchor_{S}") or eb.new(f"Shoulder_Anchor_{S}")
+            sa.head = ub.head.copy()
+            sa.tail = ub.head + u_dir * 0.04
+            sa.parent = ub.parent
+            sa.use_deform = False
+
+            cb = eb.get(f"CTRL_Bicep_{S}") or eb.new(f"CTRL_Bicep_{S}")
+            cb.head = ub.head.copy()
+            cb.tail = lb.head.copy()
+            cb.align_roll(z_flex_u)
+            cb.parent = sa
+            cb.use_deform = False
+
+            iku = eb.get(f"IK_Upper_{S}") or eb.new(f"IK_Upper_{S}")
+            iku.head = ub.head.copy()
+            iku.tail = lb.head.copy()
+            iku.align_roll(z_flex_u)
+            iku.parent = cb
+            iku.use_deform = False
+
+            ikl = eb.get(f"IK_Lower_{S}") or eb.new(f"IK_Lower_{S}")
+            ikl.head = lb.head.copy()
+            ikl.tail = hb.head.copy()
+            ikl.align_roll(z_flex_l)
+            ikl.parent = iku
+            ikl.use_connect = True
+            ikl.use_deform = False
+
+            for db_ref, ik_par, m_name in ((ub, iku, f"IK_Upper_Match_{S}"), (lb, ikl, f"IK_Lower_Match_{S}")):
+                mb = eb.get(m_name) or eb.new(m_name)
+                mb.head = db_ref.head.copy()
+                mb.tail = db_ref.tail.copy()
+                mb.roll = db_ref.roll
+                mb.parent = ik_par
+                mb.use_deform = False
+
+            # Align CTRL_<Digit> rolls from knuckle line S_w (immune to pre-curled rest poses)
+            if f"middle_01_{s}" in eb and f"index_01_{s}" in eb and f"pinky_01_{s}" in eb:
+                F_w = (eb[f"middle_01_{s}"].head - hb.head).normalized()
+                S_w = eb[f"pinky_01_{s}"].head - eb[f"index_01_{s}"].head
+                S_w = (S_w - F_w * S_w.dot(F_w)).normalized()
+                P_w = (-F_w.cross(S_w) if s == "l" else F_w.cross(S_w)).normalized()
+                thumb_pad = (S_w * 0.85 + P_w * 0.52).normalized()
+                X_curl = S_w if s == "l" else -S_w
+                for d in hk.ALL_DIGITS:
+                    b1 = eb.get(f"{d}_01_{s}")
+                    b2 = eb.get(f"{d}_02_{s}")
+                    b3 = eb.get(f"{d}_03_{s}")
+                    if not (b1 and b2 and b3):
+                        continue
+                    seg_tails = {1: b2.head.copy(), 2: b3.head.copy(), 3: b3.head + (b3.head - b2.head) * 0.75}
+                    for idx in (1, 2, 3):
+                        dname = f"{d}_0{idx}_{s}"
+                        cname = hk.ctrl_digit_name(d, idx, s)
+                        oname = f"CTRL_{d.capitalize()}_Offset_0{idx}_{S}"
+                        if dname in eb and cname in eb:
+                            db, cd = eb[dname], eb[cname]
+                            cd.head = db.head.copy()
+                            cd.tail = seg_tails[idx]
+                            yw = (cd.tail - cd.head).normalized()
+                            if d == "thumb":
+                                zw = (thumb_pad - yw * thumb_pad.dot(yw)).normalized()
+                            else:
+                                xc = X_curl - yw * X_curl.dot(yw)
+                                zw = xc.normalized().cross(yw).normalized() if xc.length > 1e-6 else (P_w - yw * P_w.dot(yw)).normalized()
+                            cd.align_roll(zw)
+                            if oname in eb:
+                                co = eb[oname]
+                                co.head, co.tail, co.roll = db.head.copy(), db.tail.copy(), db.roll
+
+        bpy.ops.object.mode_set(mode="OBJECT")
+        context.view_layer.update()
+
+        # Wire IK bridge & update reach clamps + ROM limits
+        for s in ("l", "r"):
+            S = s.upper()
+            if s not in arm_lengths:
+                continue
+            pb_ch = rig.pose.bones.get(f"CTRL_Hand_{S}")
+            if pb_ch:
+                ld = pb_ch.constraints.get("Clamp_Reach_90pct")
+                if ld:
+                    if needs_bridge.get(s) and f"Shoulder_Anchor_{S}" in rig.pose.bones:
+                        ld.subtarget = f"Shoulder_Anchor_{S}"
+                    ld.distance = arm_lengths[s] * 0.90
+            if needs_bridge.get(s) and f"IK_Lower_{S}" in rig.pose.bones:
+                pb_l = rig.pose.bones[f"lowerarm_{s}"]
+                old_ik = pb_l.constraints.get(f"Arm_IK_{S}")
+                pole_ang = old_ik.pole_angle if old_ik else 0.0
+                if old_ik:
+                    pb_l.constraints.remove(old_ik)
+                pb_iku = rig.pose.bones[f"IK_Upper_{S}"]
+                pb_iku.use_ik_limit_x = pb_iku.use_ik_limit_y = pb_iku.use_ik_limit_z = True
+                pb_iku.ik_min_x, pb_iku.ik_max_x = math.radians(-65.0), math.radians(120.0)
+                pb_iku.ik_min_y, pb_iku.ik_max_y = math.radians(-85.0), math.radians(85.0)
+                pb_iku.ik_min_z, pb_iku.ik_max_z = math.radians(-65.0), math.radians(95.0)
+                pb_iku.ik_stiffness_y = 0.25
+
+                pb_ikl = rig.pose.bones[f"IK_Lower_{S}"]
+                pb_ikl.lock_ik_x = False
+                pb_ikl.lock_ik_y = True
+                pb_ikl.lock_ik_z = True
+                pb_ikl.use_ik_limit_x = True
+                rf = elbow_rest_flex.get(s, 0.0)
+                pb_ikl.ik_min_x = math.radians(12.0 - rf)
+                pb_ikl.ik_max_x = math.radians(145.0 - rf)
+                if f"Arm_IK_{S}" not in pb_ikl.constraints:
+                    ik = pb_ikl.constraints.new("IK")
+                    ik.name = f"Arm_IK_{S}"
+                    ik.target = rig
+                    ik.subtarget = f"CTRL_Hand_{S}"
+                    ik.pole_target = rig
+                    ik.pole_subtarget = f"CTRL_Elbow_{S}"
+                    ik.chain_count = 2
+                    ik.use_stretch = False
+                    ik.pole_angle = pole_ang
+                pb_cb = rig.pose.bones.get(f"CTRL_Bicep_{S}")
+                if pb_cb:
+                    pb_cb.rotation_mode = "YXZ"
+                    pb_cb.lock_location = (True, True, True)
+                    pb_cb.lock_scale = (True, True, True)
+                    pb_cb.color.palette = "THEME04" if s == "l" else "THEME01"
+                    lr_b = pb_cb.constraints.get("Bicep_ROM_Limit") or pb_cb.constraints.new("LIMIT_ROTATION")
+                    lr_b.name = "Bicep_ROM_Limit"
+                    lr_b.owner_space = "LOCAL"
+                    lr_b.euler_order = "YXZ"
+                    lr_b.use_transform_limit = True
+                    lr_b.use_limit_x = lr_b.use_limit_y = lr_b.use_limit_z = True
+                    lr_b.min_x, lr_b.max_x = math.radians(-45.0), math.radians(120.0)
+                    lr_b.min_y, lr_b.max_y = math.radians(-85.0), math.radians(85.0)
+                    lr_b.min_z, lr_b.max_z = math.radians(-45.0), math.radians(95.0)
+                pb_ce = rig.pose.bones.get(f"CTRL_Elbow_{S}")
+                if pb_ce:
+                    ll_e = pb_ce.constraints.get("Elbow_Pole_Range") or pb_ce.constraints.new("LIMIT_LOCATION")
+                    ll_e.name = "Elbow_Pole_Range"
+                    ll_e.owner_space = "LOCAL"
+                    ll_e.use_transform_limit = True
+                    ll_e.use_min_x = ll_e.use_max_x = ll_e.use_min_y = ll_e.use_max_y = ll_e.use_min_z = ll_e.use_max_z = True
+                    if (rig.data.bones[f"upperarm_{s}"].head_local.x - _sh_mid.x) >= 0.0:
+                        ll_e.min_x, ll_e.max_x = -0.14, 0.45
+                    else:
+                        ll_e.min_x, ll_e.max_x = -0.45, 0.14
+                    ll_e.min_y, ll_e.max_y = -0.45, 0.35
+                    ll_e.min_z, ll_e.max_z = -0.45, 0.25
+                rig.data.bones[f"lowerarm_{s}"].use_inherit_rotation = False
+                for deform_n, match_n in ((f"upperarm_{s}", f"IK_Upper_Match_{S}"), (f"lowerarm_{s}", f"IK_Lower_Match_{S}")):
+                    pb_d = rig.pose.bones[deform_n]
+                    if f"Copy_{match_n}" not in pb_d.constraints:
+                        con_m = pb_d.constraints.new("COPY_ROTATION")
+                        con_m.name = f"Copy_{match_n}"
+                        con_m.target = rig
+                        con_m.subtarget = match_n
+                        con_m.target_space = "POSE"
+                        con_m.owner_space = "POSE"
+            for d in hk.FINGERS:
+                for idx, mx in ((1, 90.0), (2, 100.0), (3, 80.0)):
+                    pb_f = rig.pose.bones.get(hk.ctrl_digit_name(d, idx, s))
+                    if pb_f:
+                        lr = pb_f.constraints.get("Anatomy_Limit")
+                        if lr:
+                            lr.min_x = min(lr.min_x, math.radians(-30.0))
+                            lr.max_x = max(lr.max_x, math.radians(mx))
+
+        # Ensure internal/bridge bones stay hidden in 99_Deform_Internal
+        col_def = rig.data.collections.get("99_Deform_Internal")
+        if col_def:
+            for b in rig.data.bones:
+                if b.name.startswith(("IK_", "Shoulder_Anchor_")):
+                    col_def.assign(b)
+            col_def.is_visible = False
+
+        if rig.animation_data and saved_act:
+            rig.animation_data.action = saved_act
+            if hasattr(rig.animation_data, "action_slot") and saved_act.slots:
+                rig.animation_data.action_slot = saved_act.slots[0]
+
+        bpy.ops.object.mode_set(mode="POSE")
+        context.view_layer.update()
+        context.scene.fphs.last_status = "Normalized FP Rig (Scale=1.0, IK, Rolls, ROM, Pose Mode)"
+        self.report({"INFO"}, "FP Rig normalized cleanly.")
+        return {"FINISHED"}
 
 
 class FPHS_OT_VerifyTactilePhysics(bpy.types.Operator):
@@ -1794,6 +2052,7 @@ CLASSES = (
     FPHS_OT_SyncSliders,
     FPHS_OT_ApplyFingerPreset,
     VIEW3D_MT_FPHSFingerPresets,
+    FPHS_OT_NormalizeImportedRig,
     FPHS_OT_BakeExportUE5,
     VIEW3D_PT_FPHS_Cameras,
     VIEW3D_PT_FPHS_Poses,
@@ -2040,8 +2299,15 @@ def dispatch_mcp_command(cmd, args=None):
             sh_w = rig.matrix_world @ pb_ua.head if pb_ua else Vector()
             el_w = rig.matrix_world @ pb_la.head if pb_la else Vector()
             ha_w = rig.matrix_world @ pb_ha.head if pb_ha else h_w
-            arm_len = (pb_ua.length + pb_la.length) if (pb_ua and pb_la) else 0.55
+            arm_len = _true_arm_length(rig, s)
             reach_pct = (ha_w - sh_w).length / max(arm_len, 1e-4) * 100.0
+            pb_cb = rig.pose.bones.get(f"CTRL_Bicep_{S}")
+            bicep_roll_deg = round(math.degrees(pb_cb.rotation_euler.y), 2) if pb_cb else 0.0
+            sh_other = rig.pose.bones.get(f"upperarm_{'r' if s == 'l' else 'l'}")
+            sh_mid_w = ((sh_w + (rig.matrix_world @ sh_other.head)) * 0.5) if sh_other else Vector()
+            side_out_w = Vector((sh_w.x - sh_mid_w.x, sh_w.y - sh_mid_w.y, 0.0))
+            side_out_w = side_out_w.normalized() if side_out_w.length > 1e-4 else Vector((1.0 if s == "l" else -1.0, 0.0, 0.0))
+            elbow_outward_m = round((el_w - sh_w).dot(side_out_w), 4)
             v1 = (sh_w - el_w).normalized()
             v2 = (ha_w - el_w).normalized()
             elbow_deg = math.degrees(math.acos(hk.clamp(v1.dot(v2), -1.0, 1.0)))
@@ -2064,6 +2330,8 @@ def dispatch_mcp_command(cmd, args=None):
                 "arm_length_m": round(arm_len, 4),
                 "reach_pct": round(reach_pct, 1),
                 "elbow_angle_deg": round(elbow_deg, 1),
+                "elbow_outward_m": elbow_outward_m,
+                "bicep_roll_deg": bicep_roll_deg,
                 "wrist_sliders_deg": {
                     "flex": round(math.degrees(lim_eul.x), 2),
                     "roll": round(math.degrees(lim_eul.y), 2),
@@ -2116,9 +2384,8 @@ def dispatch_mcp_command(cmd, args=None):
         if not pb:
             raise RuntimeError(f"Control bone 'CTRL_Hand_{S}' not found.")
         pb_ua = rig.pose.bones.get(f"upperarm_{side}")
-        pb_la = rig.pose.bones.get(f"lowerarm_{side}")
         sh_w = rig.matrix_world @ pb_ua.head if pb_ua else Vector()
-        max_reach = 0.90 * ((pb_ua.length + pb_la.length) if (pb_ua and pb_la) else 0.55)
+        max_reach = 0.90 * _true_arm_length(rig, side)
 
         cur_w = rig.matrix_world @ pb.matrix
         target_pos = cur_w.translation.copy()
@@ -2342,7 +2609,7 @@ def dispatch_mcp_command(cmd, args=None):
         prop_type = args.get("prop_type")
         pinch_strength = float(args.get("pinch_strength", scene.fphs.pinch_strength))
         check_env = bool(args.get("check_environment", True))
-        target_prop = args.get("target_prop_name")
+        target_prop = args.get("target_prop_name") or args.get("prop")
         res = tp.verify_tactile_physics(
             rig,
             side,
@@ -2362,7 +2629,7 @@ def dispatch_mcp_command(cmd, args=None):
         side = str(args.get("side", "r")).lower()
         fingers = args.get("fingers") or ["index", "middle"]
         pinch_strength = float(args.get("pinch_strength", scene.fphs.pinch_strength))
-        target_prop = args.get("target_prop_name")
+        target_prop = args.get("target_prop_name") or args.get("prop")
         save_key = bool(args.get("save_key", True))
         out = tp.squeeze_fingers_to_surface(
             rig, side, fingers=fingers, pinch_strength=pinch_strength,

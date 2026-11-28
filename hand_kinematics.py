@@ -288,22 +288,41 @@ class HandModel:
         self.rest_bend = {}    # (mcp, pip, dip) rest flexion degrees (for 4 fingers)
 
         # Anatomical volar pad reference:
-        # - 4 fingers: palm normal +P
+        # - 4 fingers: palm normal +P; curl hinge derived from knuckle line S (immune to pre-curled rest poses)
         # - Thumb: anatomical resting thumb pad faces ~70 deg off the palm toward the index finger (+S) + slightly palmar (+P)!
         thumb_pad_ref = (S * 0.92 + P * 0.38).normalized()
+        X_curl_finger = S if side == "l" else -S
 
         for d in ALL_DIGITS:
-            pad_ref = thumb_pad_ref if d == "thumb" else P
+            b1, b2, b3 = (bones[self.chain[d][k]] for k in (0, 1, 2))
+            seg_vecs = [
+                b2.head_local - b1.head_local,
+                b3.head_local - b2.head_local,
+                (b3.head_local - b2.head_local) * 0.75,
+            ]
             for idx, bname in enumerate(self.chain[d]):
                 b = bones[bname]
                 rm3 = b.matrix_local.to_3x3()
-                yw = (b.tail_local - b.head_local).normalized()
-                zw = pad_ref - yw * pad_ref.dot(yw)
-                if zw.length < 1e-6:
-                    zw = P - yw * P.dot(yw)
-                zw.normalize()
-                xw = yw.cross(zw).normalized()  # +X rotation moves yw -> zw (flexion toward volar pad!)
-                zw = xw.cross(yw).normalized()
+                v_seg = seg_vecs[idx]
+                if v_seg.length < 1e-5:
+                    v_seg = b.tail_local - b.head_local
+                yw = v_seg.normalized()
+                if d == "thumb":
+                    zw = thumb_pad_ref - yw * thumb_pad_ref.dot(yw)
+                    if zw.length < 1e-6:
+                        zw = P - yw * P.dot(yw)
+                    zw.normalize()
+                    xw = yw.cross(zw).normalized()
+                    zw = xw.cross(yw).normalized()
+                else:
+                    xc = X_curl_finger - yw * X_curl_finger.dot(yw)
+                    if xc.length < 1e-6:
+                        zw = (P - yw * P.dot(yw)).normalized()
+                        xw = yw.cross(zw).normalized()
+                        zw = xw.cross(yw).normalized()
+                    else:
+                        xw = xc.normalized()
+                        zw = xw.cross(yw).normalized()
                 B = rm3.inverted() @ Matrix((xw, yw, zw)).transposed()
                 qB = B.to_quaternion().normalized()
                 self.B_anat[bname] = B
@@ -311,7 +330,7 @@ class HandModel:
                 self.q_B_inv[bname] = qB.inverted()
                 self.rest_world_pad[bname] = zw.copy()
                 self.rest_dir_arm[bname] = yw.copy()
-                self.seg_len[bname] = b.length
+                self.seg_len[bname] = v_seg.length
                 parent_m = bones[self.chain[d][idx - 1]].matrix_local if idx > 0 else self.hand_rest
                 self.rest_local_from_parent[bname] = parent_m.inverted() @ b.matrix_local
 
@@ -578,7 +597,7 @@ class HandModel:
                 M_b = parent_m @ self.rest_local_from_parent[bname] @ q_def.to_matrix().to_4x4()
                 head = M_b.translation.copy()
                 m3 = M_b.to_3x3()
-                y_dir = (m3 @ Vector((0, 1, 0))).normalized()
+                y_dir = (m3 @ (self.B_anat[bname] @ Vector((0, 1, 0)))).normalized()
                 tail = head + y_dir * self.seg_len[bname]
                 r = self.radii[bname]
                 segs.append((head, tail, r, bname))

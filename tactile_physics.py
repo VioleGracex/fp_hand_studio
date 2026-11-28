@@ -85,9 +85,11 @@ def classify_hand_vertices(rig, mesh_obj, side):
                 vert_area[vi] += share
 
     volar = {d: [] for d in hk.ALL_DIGITS}
+    distal_volar = {d: [] for d in hk.ALL_DIGITS}
     dorsal = {d: [] for d in hk.ALL_DIGITS}
     limb_verts = []
     side_vert_set = set()
+    distal_bones = {d: m.chain[d][-1] for d in hk.ALL_DIGITS}
 
     for v in mesh.vertices:
         if not v.groups:
@@ -104,6 +106,8 @@ def classify_hand_vertices(rig, mesh_obj, side):
             # Inner gripping surface: volar normal dot >= 0.20 (includes rounded fingertip pad!)
             if dot_v >= 0.20:
                 volar[d].append((v.index, area))
+                if bname == distal_bones[d] and dot_v >= 0.45:
+                    distal_volar[d].append((v.index, area))
             else:
                 dorsal[d].append((v.index, area))
         elif bname in limb_bone_names or bname.endswith(side_suffix):
@@ -115,6 +119,7 @@ def classify_hand_vertices(rig, mesh_obj, side):
 
     data = {
         "volar": volar,
+        "distal_volar": distal_volar,
         "dorsal": dorsal,
         "limb_verts": limb_verts,
         "side_vert_set": side_vert_set,
@@ -274,6 +279,7 @@ def verify_tactile_physics(
         failures = []
         max_pen_all_mm = 0.0
         total_holding_N = 0.0
+        pad_alignment_ok = True
 
         for d in hk.ALL_DIGITS:
             min_gap_mm = 999.0
@@ -334,6 +340,24 @@ def verify_tactile_physics(
                 active_contacts.append((d, n_push, touch_area_mm2, digit_force_N))
                 total_holding_N += digit_force_N * mu
 
+            # Compute distal inner volar pad mean normal N_pad in world space
+            pad_n_sum = Vector((0.0, 0.0, 0.0))
+            for (vi, area) in cls.get("distal_volar", {}).get(d, []):
+                pad_n_sum += v_nrm_w[vi] * area
+            if pad_n_sum.length <= 1e-6:
+                for (vi, area) in cls["volar"][d]:
+                    pad_n_sum += v_nrm_w[vi] * area
+            n_pad = pad_n_sum.normalized() if pad_n_sum.length > 1e-6 else Vector((0.0, 0.0, 0.0))
+
+            # Pad-Alignment Gate: N_prop = -n_push; soft inner pad must face into prop (dot <= -0.70)
+            pad_align_dot = float(n_pad.dot(-n_push)) if (is_touching and n_pad.length > 1e-6 and n_push.length > 1e-6) else 0.0
+            pad_aligned = (not is_touching) or (pad_align_dot <= -0.70)
+            if is_touching and not pad_aligned:
+                pad_alignment_ok = False
+                failures.append(
+                    f"PAD ORIENTATION FAIL: {d} pressing with side/nail (dot={pad_align_dot:.2f}, need <= -0.70; adjust pronation_roll or wrist roll)"
+                )
+
             per_digit[d] = {
                 "touching": is_touching,
                 "volar_verts_touching": touch_count,
@@ -342,6 +366,9 @@ def verify_tactile_physics(
                 "max_pen_mm": round(max_pen_mm, 2),
                 "dorsal_clip_mm": round(dorsal_clip_mm, 2),
                 "push_normal": [round(v, 3) for v in n_push],
+                "pad_normal": [round(v, 3) for v in n_pad],
+                "pad_align_dot": round(pad_align_dot, 3),
+                "pad_aligned": pad_aligned,
                 "force_N": round(digit_force_N, 2),
             }
 
@@ -432,6 +459,7 @@ def verify_tactile_physics(
             "pinch_strength": round(pinch_strength, 2),
             "allowed_squish_mm": round(allowed_squish_mm, 2),
             "holds_under_gravity": holds_gravity,
+            "pad_alignment_ok": pad_alignment_ok,
             "holding_force_N": round(total_holding_N, 2),
             "active_contacts": active_names,
             "opposing_dot": round(opposing_dot, 3),
