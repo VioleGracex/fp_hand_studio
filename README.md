@@ -10,7 +10,7 @@ Anatomical, physics-verified first-person hand & prop posing studio for **Blende
 
 | Without FP Hand Studio (Baseline) | With FP Hand Studio |
 | :--- | :--- |
-| [`without_fp_studio_v3_matchbox.mp4`](media/comparison/without_fp_studio_v3_matchbox.mp4) | [`with_fp_studio_matchbox.mp4`](media/comparison/with_fp_studio_matchbox.mp4) |
+| ![Without FP Hand Studio](media/comparison/without_fp_studio_v3_matchbox.gif)<br>[Full 720p MP4](media/comparison/without_fp_studio_v3_matchbox.mp4) | ![With FP Hand Studio](media/comparison/with_fp_studio_matchbox.gif)<br>[Full 720p MP4](media/comparison/with_fp_studio_matchbox.mp4) |
 
 ---
 
