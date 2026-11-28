@@ -1,7 +1,7 @@
 bl_info = {
     "name": "FP Hand Studio",
     "author": "Ouiki / Parsewave Pipeline",
-    "version": (2, 0, 4),
+    "version": (2, 0, 5),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar (N) > FP Hand Studio",
     "description": "Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard (blocks overlap & guides which finger to move), clamped wrist sliders, Unity gizmos, and 1-click UE5 FBX bake & export.",
@@ -22,7 +22,26 @@ import queue
 import tempfile
 from mathutils import Vector, Euler, Matrix, Quaternion
 
-STUDIO_DIR = r"C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio"
+
+
+def _resolve_studio_dir():
+    """The folder holding the shared modules: env var, the repo around this file, or studio_dir.txt."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.environ.get("FPHS_STUDIO_DIR", ""), os.path.dirname(os.path.dirname(here))]
+    pointer = os.path.join(here, "studio_dir.txt")  # written by install_addon.py
+    if os.path.isfile(pointer):
+        with open(pointer, "r", encoding="utf-8") as fh:
+            candidates.append(fh.read().strip())
+    for path in candidates:
+        if path and os.path.isfile(os.path.join(path, "hand_kinematics.py")):
+            return path
+    raise ImportError(
+        "FP Hand Studio: shared modules not found. Run install_addon.py from the repo, "
+        "or set FPHS_STUDIO_DIR to the fp_hand_studio folder."
+    )
+
+
+STUDIO_DIR = _resolve_studio_dir()
 DEFAULT_LIBRARY_PATH = os.path.join(STUDIO_DIR, "hand_poses_library.json")
 
 # Load shared hand_kinematics (local copy inside addon folder OR shared STUDIO_DIR)
@@ -169,16 +188,40 @@ def capture_pose_from_hand(rig, side):
     return out
 
 
+def _is_arm_or_hand_bone(name):
+    low = name.lower()
+    return any(k in low for k in ("hand", "arm", "clavicle", "metacarp", "thumb", "index", "middle", "ring_", "pinky"))
+
+
+def prop_meshes_on_bones(rig):
+    """Meshes parented to a non-arm bone of this rig: the held props, whatever the game calls them."""
+    return [
+        o for o in bpy.data.objects
+        if o.type == "MESH" and o.parent == rig and o.parent_type == "BONE"
+        and not o.name.startswith("WGT_") and not _is_arm_or_hand_bone(o.parent_bone)
+    ]
+
+
+def prop_bone_names(rig):
+    """Prop bones: those carrying a prop mesh, plus any the rig builder listed from the game config."""
+    names = {o.parent_bone for o in prop_meshes_on_bones(rig)}
+    scene = getattr(bpy.context, "scene", None)
+    if scene and scene.get("fphs_prop_bones"):
+        names.update(json.loads(scene["fphs_prop_bones"]))
+    return sorted(n for n in names if n in rig.pose.bones)
+
+
 def get_control_bones(rig):
     """Return user-facing control bones (wrists, elbows, props, and digit controls — never hidden offsets)."""
     out = []
     ctrl_digits = {hk.ctrl_digit_name(d, i, s) for d in hk.ALL_DIGITS for i in (1, 2, 3) for s in ("l", "r")}
     has_ctrl_digits = any(n in rig.pose.bones for n in ctrl_digits)
+    props = set(prop_bone_names(rig))
     for pb in rig.pose.bones:
         n = pb.name
         if n.startswith(("CTRL_Wrist_Limit_", "CTRL_Hand_Offset_")) or "_Offset_" in n:
             continue
-        if n.startswith(("CTRL_Hand_", "CTRL_Elbow_", "CTRL_Bicep_")) or n in ("box_l", "match_r", "mop_r"):
+        if n.startswith(("CTRL_Hand_", "CTRL_Elbow_", "CTRL_Bicep_")) or n in props:
             out.append(pb)
         elif has_ctrl_digits and n in ctrl_digits:
             out.append(pb)
@@ -328,39 +371,32 @@ def apply_preset_to_single_finger(rig, side, fname, preset_key, keyframe=False):
 
 # ------------------------------------------------------------------ Interactive Collision Guard + 3D/2D Viewport HUD
 def _collect_prop_obbs(rig, side):
-    """Collect world-space OBBs of held props (e.g. Matchbox) for optional Collision Guard."""
+    """World-space boxes of the visible held props, for the optional Collision Guard."""
     props_out = []
-    target_bone = "box_l" if side == "l" else "match_r"
-    for obj in bpy.data.objects:
-        if obj.type != "MESH" or obj.hide_viewport:
+    for obj in prop_meshes_on_bones(rig):
+        if obj.hide_viewport:
             continue
-        if obj.parent == rig and obj.parent_type == "BONE" and obj.parent_bone == target_bone:
-            if "Tray" in obj.name:
-                continue
-            bb = [Vector(c) for c in obj.bound_box]
-            mn = Vector((min(v.x for v in bb), min(v.y for v in bb), min(v.z for v in bb)))
-            mx = Vector((max(v.x for v in bb), max(v.y for v in bb), max(v.z for v in bb)))
-            c_loc = (mn + mx) * 0.5
-            half = ((mx.x - mn.x) * 0.5, (mx.y - mn.y) * 0.5, (mx.z - mn.z) * 0.5)
-            W = obj.matrix_world
-            c_w = W @ c_loc
-            m3 = W.to_3x3()
-            axes = (
-                (m3 @ Vector((1, 0, 0))).normalized(),
-                (m3 @ Vector((0, 1, 0))).normalized(),
-                (m3 @ Vector((0, 0, 1))).normalized(),
-            )
-            label = "Matchbox" if "Matchbox" in obj.name else obj.name
-            props_out.append((label, (c_w, axes, half)))
+        bb = [Vector(c) for c in obj.bound_box]
+        mn = Vector((min(v.x for v in bb), min(v.y for v in bb), min(v.z for v in bb)))
+        mx = Vector((max(v.x for v in bb), max(v.y for v in bb), max(v.z for v in bb)))
+        c_loc = (mn + mx) * 0.5
+        half = ((mx.x - mn.x) * 0.5, (mx.y - mn.y) * 0.5, (mx.z - mn.z) * 0.5)
+        W = obj.matrix_world
+        m3 = W.to_3x3()
+        axes = (
+            (m3 @ Vector((1, 0, 0))).normalized(),
+            (m3 @ Vector((0, 1, 0))).normalized(),
+            (m3 @ Vector((0, 0, 1))).normalized(),
+        )
+        props_out.append((obj.name, (W @ c_loc, axes, half)))
     return props_out
 
 
 def _blocker_to_bone_name(rig, scheme, side, blocker_label):
+    for obj in prop_meshes_on_bones(rig):
+        if obj.name.lower() == blocker_label.lower():
+            return obj.parent_bone
     low = blocker_label.lower()
-    if low == "matchbox" and "box_l" in rig.pose.bones:
-        return "box_l"
-    if low == "sm_match" and "match_r" in rig.pose.bones:
-        return "match_r"
     for d in hk.ALL_DIGITS:
         if low == d:
             bname, _ = hk.resolve_digit_bone(rig, scheme, d, 1, side)
@@ -729,7 +765,7 @@ class FPHandStudioProps(bpy.types.PropertyGroup):
     )
     guard_props: bpy.props.BoolProperty(
         name="Include Props",
-        description="Also block fingers from passing through held props (e.g. Matchbox)",
+        description="Also block fingers from passing through held props",
         default=True,
     )
     snap_finger: bpy.props.EnumProperty(
@@ -744,14 +780,6 @@ class FPHandStudioProps(bpy.types.PropertyGroup):
         min=0.0,
         max=15.0,
         precision=1,
-    )
-    pinch_strength: bpy.props.FloatProperty(
-        name="Pinch Strength",
-        description="Grip pressure (0.0 = feather touch, 0.55 = standard hold, 1.0 = firm compressed pinch)",
-        default=0.55,
-        min=0.0,
-        max=1.0,
-        subtype="FACTOR",
     )
     show_tactile_dots: bpy.props.BoolProperty(
         name="Show Tactile Dots",
@@ -772,13 +800,21 @@ class FPHandStudioProps(bpy.types.PropertyGroup):
             ("middle", "Middle Pad", "Inner volar pad of Middle (Green)"),
             ("ring", "Ring Pad", "Inner volar pad of Ring (Blue)"),
             ("pinky", "Pinky Pad", "Inner volar pad of Pinky (Purple)"),
-            ("palm", "Palm", "Inner Palm surface (Cyan)"),
         ],
         default="thumb",
     )
+    grip_type: bpy.props.EnumProperty(
+        name="Grip",
+        description="What the contact check expects from this hold",
+        items=[
+            ("hold", "Hold", "2+ contacts that carry the item from below or squeeze it"),
+            ("pinch", "Pinch", "Thumb and a finger squeezing against each other"),
+        ],
+        default="hold",
+    )
     paint_prop: bpy.props.StringProperty(
-        name="Target Item",
-        description="Last painted prop object name",
+        name="Held Item",
+        description="Mesh the hand is holding (set by painting, or pick it here)",
         default="",
     )
     arm_side: bpy.props.EnumProperty(
@@ -1506,7 +1542,7 @@ class FPHS_OT_ClearGripZones(bpy.types.Operator):
 class FPHS_OT_SolvePaintedGrip(bpy.types.Operator):
     bl_idname = "fphs.solve_painted_grip"
     bl_label = "Solve Hand to Painted Zones"
-    bl_description = "Align the hand and fingers onto all painted contact zones on the item using inner-surface tactile physics"
+    bl_description = "Align the wrist and fingers onto the painted finger zones, then run the contact check"
 
     def execute(self, context):
         global _TACTILE_DOTS
@@ -1524,12 +1560,14 @@ class FPHS_OT_SolvePaintedGrip(bpy.types.Operator):
         if not prop_obj:
             self.report({"WARNING"}, f"No painted zones found for {props.paint_side.upper()} hand.")
             return {"CANCELLED"}
-        res = gp.solve_painted_grip(
-            rig, props.paint_side, prop_obj, pinch_strength=props.pinch_strength, keyframe=True
-        )
+        try:
+            res = gp.solve_painted_grip(rig, props.paint_side, prop_obj, grip_type=props.grip_type, keyframe=True)
+        except (ValueError, RuntimeError) as exc:
+            self.report({"WARNING"}, str(exc))
+            return {"CANCELLED"}
         _TACTILE_DOTS = res["physics"].pop("hud_dots", {"touch": [], "clip": []})
         tag = "PASS" if res["physics"]["passed"] else "CHECK"
-        props.last_status = f"Solved {props.paint_side.upper()} -> {prop_obj.name} ({tag} {res['physics']['holding_force_N']}N)"
+        props.last_status = f"Solved {props.paint_side.upper()} -> {prop_obj.name} (contact check: {tag})"
         for area in context.screen.areas:
             if area.type == "VIEW_3D":
                 area.tag_redraw()
@@ -1656,7 +1694,7 @@ class VIEW3D_PT_FPHS_PaintGrip(bpy.types.Panel):
 
 
 class VIEW3D_PT_FPHS_ControlsPhysics(bpy.types.Panel):
-    bl_label = "4. Wrist, Pinch & Physics"
+    bl_label = "4. Wrist, Pinch & Contact Check"
     bl_idname = "VIEW3D_PT_fphs_controls_physics"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
@@ -1694,8 +1732,12 @@ class VIEW3D_PT_FPHS_ControlsPhysics(bpy.types.Panel):
         row = gbox.row(align=True)
         op = row.operator("fphs.select_control", text="L Bicep"); op.bone_name = "CTRL_Bicep_L"
         op = row.operator("fphs.select_control", text="R Bicep"); op.bone_name = "CTRL_Bicep_R"
-        op = row.operator("fphs.select_control", text="Box"); op.bone_name = "box_l"
-        op = row.operator("fphs.select_control", text="Match"); op.bone_name = "match_r"
+        rig = get_active_rig(context)
+        held_bones = prop_bone_names(rig) if rig else []
+        if held_bones:
+            row = gbox.row(align=True)
+            for bone in held_bones:
+                op = row.operator("fphs.select_control", text=bone); op.bone_name = bone
 
         # Forearm Stance & Swivel (Moves ONLY forearm while wrist stays locked!)
         fbox = layout.box()
@@ -1724,10 +1766,11 @@ class VIEW3D_PT_FPHS_ControlsPhysics(bpy.types.Panel):
         row = tbox.row(align=True)
         row.prop(props, "snap_finger", text="")
         row.prop(props, "snap_gap_mm", text="Gap")
-        tbox.prop(props, "pinch_strength", slider=True)
         tbox.operator("fphs.snap_thumb_pinch", text="Snap Thumb to Fingertip", icon="CON_TRACKTO")
+        tbox.prop_search(props, "paint_prop", bpy.data, "objects", text="Held Item")
+        tbox.prop(props, "grip_type", expand=False)
         row = tbox.row(align=True)
-        row.operator("fphs.verify_tactile_physics", text="Verify Grip & Scene Physics", icon="PHYSICS")
+        row.operator("fphs.verify_tactile_physics", text="Check Grip Contact & Clipping", icon="CHECKMARK")
         row.prop(props, "show_tactile_dots", text="", icon="HIDE_OFF")
 
 
@@ -2000,8 +2043,8 @@ class FPHS_OT_NormalizeImportedRig(bpy.types.Operator):
 
 class FPHS_OT_VerifyTactilePhysics(bpy.types.Operator):
     bl_idname = "fphs.verify_tactile_physics"
-    bl_label = "Verify Grip & Scene Physics"
-    bl_description = "Test real inner-surface finger vertices against held props, surrounding scene items, and the opposite hand"
+    bl_label = "Check Grip Contact & Clipping"
+    bl_description = "Test skin contact and clipping against the held item, other objects and the other hand (geometry only)"
 
     def execute(self, context):
         global _TACTILE_DOTS
@@ -2013,13 +2056,20 @@ class FPHS_OT_VerifyTactilePhysics(bpy.types.Operator):
         sides = ("l", "r") if props.side == "both" else (props.side,)
         all_touch, all_clip, summaries = [], [], []
         for s in sides:
-            res = tp.verify_tactile_physics(
-                rig, s, pinch_strength=props.pinch_strength, check_environment=True
-            )
+            try:
+                res = tp.verify_tactile_physics(
+                    rig, s, grip_type=props.grip_type, target_prop_name=props.paint_prop, check_environment=True
+                )
+            except ValueError as exc:
+                self.report({"WARNING"}, str(exc))
+                props.last_status = str(exc)
+                return {"CANCELLED"}
             all_touch.extend(res["hud_dots"]["touch"])
             all_clip.extend(res["hud_dots"]["clip"])
             tag = "PASS" if res["passed"] else f"FAIL({len(res['failures'])})"
-            summaries.append(f"{s.upper()}:{tag} {res['holding_force_N']}N env={len(res['environment_collisions'])}")
+            summaries.append(f"{s.upper()}:{tag} contacts={len(res['active_contacts'])} env={len(res['environment_collisions'])}")
+            for line in res["failures"][:4]:
+                self.report({"WARNING"}, line)
         _TACTILE_DOTS = {"touch": all_touch, "clip": all_clip}
         props.last_status = " | ".join(summaries)
         for area in context.screen.areas:
@@ -2144,6 +2194,9 @@ def dispatch_mcp_command(cmd, args=None):
             props.wrist_wave = hk.clamp(wave, -30.0, 20.0)
         finally:
             _UPDATING_SLIDERS = False
+        ctrl_name = f"CTRL_Hand_{side.upper()}"
+        if ctrl_name not in rig.pose.bones or not _wrist_signs_and_straight(rig, side):
+            raise RuntimeError(f"Wrist sliders need '{ctrl_name}' and a built wrist limiter. Nothing moved.")
         _apply_wrist_sliders(props, ctx)
         bpy.context.view_layer.update()
         if save_key:
@@ -2179,7 +2232,8 @@ def dispatch_mcp_command(cmd, args=None):
         props.side = side
         props.snap_finger = target_finger
         props.snap_gap_mm = gap_mm
-        bpy.ops.fphs.snap_thumb_pinch()
+        if "FINISHED" not in bpy.ops.fphs.snap_thumb_pinch():
+            raise RuntimeError("Snap Thumb to Pinch failed. Nothing was keyed.")
         bpy.context.view_layer.update()
         if save_key:
             key_all_controls(rig, scene.frame_current)
@@ -2247,8 +2301,15 @@ def dispatch_mcp_command(cmd, args=None):
                 scene.render.resolution_x, scene.render.resolution_y = 640, 640
             elif angle == "three_quarter":
                 # 3/4 elevated close-up matching user viewport inspection angle (reveals depth gaps & thumb pad!)
-                box_obj = bpy.data.objects.get("SM_MatchboxSleeve")
-                target_c = box_obj.matrix_world.translation.copy() if box_obj else (orig_loc + Vector((0, -0.42, -0.02)))
+                name = args.get("target_prop_name")
+                held = bpy.data.objects.get(name) if name else None
+                if name and not held:
+                    raise ValueError(f"Prop object '{name}' not found.")
+                if held:
+                    target_c = held.matrix_world.translation.copy()
+                else:
+                    fk_w, _ = hk.get_hand_model(rig, side).fk_from_live_rig(use_world=True)
+                    target_c = fk_w["hand_frame"][0] + fk_w["hand_frame"][1] * 0.07
                 cm3 = cam.matrix_world.to_3x3()
                 cam_r = (cm3 @ Vector((1, 0, 0))).normalized()
                 cam_f = (cm3 @ Vector((0, 0, -1))).normalized()
@@ -2269,7 +2330,10 @@ def dispatch_mcp_command(cmd, args=None):
 
     if cmd == "bake_export_ue5":
         export_all = bool(args.get("export_all", False))
-        bpy.ops.fphs.bake_export_ue5(export_all=export_all)
+        if "FINISHED" not in bpy.ops.fphs.bake_export_ue5(export_all=export_all):
+            raise RuntimeError(
+                "Export did not run: it needs an armature, scene['fp_export_dir'] and an action to bake."
+            )
         return {"status": scene.fphs.last_status, "export_dir": scene.get("fp_export_dir", "")}
 
     if cmd == "get_rig_state":
@@ -2348,10 +2412,12 @@ def dispatch_mcp_command(cmd, args=None):
                 "finger_angles": m.capture_pose_from_rig(),
             }
         props_info = {}
+        on_bones = set(prop_meshes_on_bones(rig))
+        listed = on_bones | {child for o in on_bones for child in o.children if child.type == "MESH"}
         for obj in bpy.data.objects:
             if obj.type != "MESH":
                 continue
-            if obj.name in ("SM_MatchboxSleeve", "SM_MatchboxTray", "SM_Match") or (obj.parent == rig and obj.parent_type == "BONE"):
+            if obj in listed:
                 bb = [Vector(c) for c in obj.bound_box]
                 mn = Vector((min(v.x for v in bb), min(v.y for v in bb), min(v.z for v in bb)))
                 mx = Vector((max(v.x for v in bb), max(v.y for v in bb), max(v.z for v in bb)))
@@ -2475,10 +2541,13 @@ def dispatch_mcp_command(cmd, args=None):
         }
 
     if cmd == "set_prop_transform":
-        prop_bone = str(args.get("prop", "box_l"))
+        prop_bone = str(args.get("prop", ""))
         save_key = bool(args.get("save_key", True))
+        named = bpy.data.objects.get(prop_bone)
+        if prop_bone not in rig.pose.bones and named and named.parent == rig and named.parent_type == "BONE":
+            prop_bone = named.parent_bone
         if prop_bone not in rig.pose.bones:
-            raise RuntimeError(f"Prop bone '{prop_bone}' not found.")
+            raise RuntimeError(f"Prop '{prop_bone}' is not a bone or bone-parented mesh. Known: {prop_bone_names(rig)}")
         pb = rig.pose.bones[prop_bone]
 
         # Find mesh parented to this prop bone so we can place by exact mesh OBB center & axes
@@ -2488,7 +2557,17 @@ def dispatch_mcp_command(cmd, args=None):
                 mesh_obj = obj
                 break
 
-        if mesh_obj and ("axes_world" in args or "center_world_m" in args or "world_euler_deg" in args):
+        mesh_keys = [k for k in ("axes_world", "center_world_m", "world_euler_deg") if args.get(k) is not None]
+        if mesh_keys and not mesh_obj:
+            raise RuntimeError(f"{mesh_keys} need a mesh parented to bone '{prop_bone}'. Nothing moved.")
+        if not mesh_keys and args.get("world_pos_m") is None and args.get("slide_cm") is None:
+            raise ValueError("Nothing to do: pass center_world_m, axes_world, world_euler_deg, world_pos_m or slide_cm.")
+        if mesh_obj:  # the builder parks props hidden; placing one brings it back
+            for shown in (mesh_obj, *mesh_obj.children):
+                shown.hide_viewport = False
+                shown.hide_render = False
+            bpy.context.view_layer.update()  # a hidden object's matrix_world is stale until evaluated
+        if mesh_keys:
             bb = [Vector(c) for c in mesh_obj.bound_box]
             c_loc = Vector((
                 (min(v.x for v in bb) + max(v.x for v in bb)) * 0.5,
@@ -2533,16 +2612,15 @@ def dispatch_mcp_command(cmd, args=None):
             pb.matrix = rig.matrix_world.inverted() @ pb_w
             pb.scale = (1.0, 1.0, 1.0)
 
-        # Optional tray open offset for SM_MatchboxTray
-        tray_open_cm = args.get("tray_open_cm")
-        if tray_open_cm is not None:
-            tray = bpy.data.objects.get("SM_MatchboxTray")
-            if tray:
-                tray_axis = str(args.get("tray_axis", "x")).lower()
-                idx_ax = {"x": 0, "y": 1, "z": 2}.get(tray_axis, 0)
-                loc = Vector((0.0, 0.0, 0.0))
-                loc[idx_ax] = float(tray_open_cm) * 0.01
-                tray.location = loc
+        # Optional sliding part (a drawer, a lid, a tray): offset a named child mesh along one local axis
+        if args.get("slide_cm") is not None:
+            part = bpy.data.objects.get(str(args.get("slide_object", "")))
+            if not part:
+                raise ValueError(f"slide_object '{args.get('slide_object')}' not found.")
+            axis = {"x": 0, "y": 1, "z": 2}[str(args.get("slide_axis", "x")).lower()]
+            loc = part.location.copy()
+            loc[axis] = float(args["slide_cm"]) * 0.01
+            part.location = loc
 
         bpy.context.view_layer.update()
         if save_key:
@@ -2603,20 +2681,18 @@ def dispatch_mcp_command(cmd, args=None):
             "frame": scene.frame_current,
         }
 
-    if cmd == "verify_grip_physics":
+    if cmd == "check_grip_contact":
         global _TACTILE_DOTS
         side = str(args.get("side", "l")).lower()
-        prop_type = args.get("prop_type")
-        pinch_strength = float(args.get("pinch_strength", scene.fphs.pinch_strength))
         check_env = bool(args.get("check_environment", True))
-        target_prop = args.get("target_prop_name") or args.get("prop")
+        target_prop = args.get("target_prop_name")
         res = tp.verify_tactile_physics(
             rig,
             side,
-            prop_type=prop_type,
-            pinch_strength=pinch_strength,
+            grip_type=args.get("grip_type"),
             check_environment=check_env,
             target_prop_name=target_prop,
+            extra_held=args.get("extra_held"),
         )
         _TACTILE_DOTS = res.pop("hud_dots", {"touch": [], "clip": []})
         res["frame"] = scene.frame_current
@@ -2628,12 +2704,12 @@ def dispatch_mcp_command(cmd, args=None):
     if cmd == "squeeze_to_contact":
         side = str(args.get("side", "r")).lower()
         fingers = args.get("fingers") or ["index", "middle"]
-        pinch_strength = float(args.get("pinch_strength", scene.fphs.pinch_strength))
-        target_prop = args.get("target_prop_name") or args.get("prop")
+        pinch_strength = float(args.get("pinch_strength", 0.55))
+        target_prop = args.get("target_prop_name")
         save_key = bool(args.get("save_key", True))
         out = tp.squeeze_fingers_to_surface(
             rig, side, fingers=fingers, pinch_strength=pinch_strength,
-            target_prop_name=target_prop, keyframe=save_key,
+            target_prop_name=target_prop, grip_type=str(args.get("grip_type", "hold")), keyframe=save_key,
         )
         _TACTILE_DOTS = out["physics"].pop("hud_dots", {"touch": [], "clip": []})
         if save_key:
@@ -2643,6 +2719,11 @@ def dispatch_mcp_command(cmd, args=None):
 
     if cmd == "set_studio_camera":
         view = str(args.get("view", "fp")).lower()
+        valid = ("fp", "front", "back", "left", "right", "top", "bottom", "three_quarter", "focus_l", "focus_r")
+        if view not in valid:
+            raise ValueError(f"Unknown view '{view}'. Valid: {valid}")
+        if bpy.app.background or not fcam._find_view3d_region(ctx)[2]:
+            raise RuntimeError("No 3D viewport to move (headless?). Use render_hand_preview instead.")
         res = fcam.set_studio_view(ctx, view, rig=rig)
         yaw = float(args.get("orbit_deg", 0.0))
         pitch = float(args.get("pitch_deg", 0.0))
@@ -2652,12 +2733,14 @@ def dispatch_mcp_command(cmd, args=None):
         return res
 
     if cmd == "paint_grip_zone":
-        prop_name = str(args.get("prop_name", "SM_Match"))
+        prop_name = str(args.get("prop_name", ""))
         prop_obj = bpy.data.objects.get(prop_name)
         if not prop_obj:
             raise RuntimeError(f"Prop object '{prop_name}' not found.")
         side = str(args.get("side", "r")).lower()
         surface = str(args.get("surface", "thumb")).lower()
+        if surface not in gp.SURFACE_COLORS:
+            raise ValueError(f"surface must be one of {list(gp.SURFACE_COLORS)} (palm solving is not supported).")
         face_side = args.get("face_side", "left")
         world_point = args.get("world_point")
         zone = gp.paint_zone_by_side(prop_obj, side, surface, face_side=face_side, world_point=world_point)
@@ -2669,13 +2752,12 @@ def dispatch_mcp_command(cmd, args=None):
 
     if cmd == "solve_painted_grip":
         side = str(args.get("side", "r")).lower()
-        prop_name = str(args.get("prop_name", scene.fphs.paint_prop or ("SM_MatchboxSleeve" if side == "l" else "SM_Match")))
+        prop_name = str(args.get("prop_name") or scene.fphs.paint_prop)
         prop_obj = bpy.data.objects.get(prop_name)
         if not prop_obj:
             raise RuntimeError(f"Prop object '{prop_name}' not found.")
-        pinch_strength = float(args.get("pinch_strength", scene.fphs.pinch_strength))
         save_key = bool(args.get("save_key", True))
-        out = gp.solve_painted_grip(rig, side, prop_obj, pinch_strength=pinch_strength, keyframe=save_key)
+        out = gp.solve_painted_grip(rig, side, prop_obj, grip_type=args.get("grip_type"), keyframe=save_key)
         _TACTILE_DOTS = out["physics"].pop("hud_dots", {"touch": [], "clip": []})
         if save_key:
             key_all_controls(rig, scene.frame_current)
@@ -2688,6 +2770,42 @@ def dispatch_mcp_command(cmd, args=None):
     raise ValueError(f"Unknown MCP command: {cmd}")
 
 
+_MCP_MAX_REQUEST = 1024 * 1024
+_MCP_LOCK = threading.Lock()
+
+
+def _mcp_handle_connection(conn):
+    conn.settimeout(10.0)
+    data = b""
+    while b"\n" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+        if len(data) > _MCP_MAX_REQUEST:
+            raise ValueError("Request too large.")
+    if not data:
+        return
+    try:
+        req = json.loads(data.decode("utf-8").strip())
+        ev = threading.Event()
+        box = {"started": False, "cancelled": False}
+        _MCP_QUEUE.put((req, ev, box))
+        ev.wait(timeout=25.0)
+        with _MCP_LOCK:
+            resp = box.get("resp")
+            if resp is None:
+                if box["started"]:
+                    error = "Blender is still running this command. Do not send it again; check get_rig_state."
+                else:
+                    box["cancelled"] = True
+                    error = "Blender was busy; the command was cancelled and did not run."
+                resp = {"ok": False, "error": error}
+    except Exception as exc:
+        resp = {"ok": False, "error": str(exc)}
+    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+
+
 def _mcp_socket_loop(server_sock, stop_event):
     server_sock.settimeout(0.5)
     while not stop_event.is_set():
@@ -2697,29 +2815,26 @@ def _mcp_socket_loop(server_sock, stop_event):
             continue
         except OSError:
             break
-        with conn:
-            conn.settimeout(30.0)
-            data = b""
-            while b"\n" not in data:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                data += chunk
-            if not data:
-                continue
-            try:
-                req = json.loads(data.decode("utf-8").strip())
-                ev = threading.Event()
-                box = {}
-                _MCP_QUEUE.put((req, ev, box))
-                ev.wait(timeout=25.0)
-                resp = box.get("resp", {"ok": False, "error": "Blender main thread timed out."})
-            except Exception as exc:
-                resp = {"ok": False, "error": str(exc)}
-            try:
-                conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
-            except OSError:
-                pass
+        # One bad client (idle, reset, oversized) must never end the listener thread
+        try:
+            with conn:
+                _mcp_handle_connection(conn)
+        except Exception as exc:
+            print(f"FP Hand Studio MCP Bridge: dropped a connection ({exc})")
+
+
+def _check_expected_blend(expected):
+    if not expected:
+        return
+    opened = bpy.data.filepath
+
+    def norm(path):
+        return os.path.normcase(os.path.realpath(path)) if path else ""
+
+    if norm(opened) != norm(expected):
+        raise RuntimeError(
+            f"Live Blender has '{opened or 'an unsaved file'}' open, not '{expected}'. Nothing was changed."
+        )
 
 
 def _poll_mcp_queue():
@@ -2728,13 +2843,19 @@ def _poll_mcp_queue():
             req, ev, box = _MCP_QUEUE.get_nowait()
         except queue.Empty:
             break
+        with _MCP_LOCK:
+            if box["cancelled"]:
+                continue
+            box["started"] = True
         try:
+            _check_expected_blend(req.get("expect_blend"))
             res = dispatch_mcp_command(req.get("cmd", ""), req.get("args", {}))
-            box["resp"] = {"ok": True, "result": res}
+            resp = {"ok": True, "result": res}
         except Exception as exc:
-            box["resp"] = {"ok": False, "error": str(exc)}
-        finally:
-            ev.set()
+            resp = {"ok": False, "error": str(exc)}
+        with _MCP_LOCK:
+            box["resp"] = resp
+        ev.set()
     return 0.05
 
 
@@ -2744,7 +2865,10 @@ def _start_mcp_bridge():
         return
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows: stop two Blenders sharing the port
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", _MCP_PORT))
         sock.listen(4)
         _MCP_SERVER_SOCK = sock

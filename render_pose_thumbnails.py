@@ -11,7 +11,7 @@ import sys
 import bpy
 from mathutils import Vector
 
-STUDIO_DIR = r"C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio"
+STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
 THUMB_DIR = os.path.join(STUDIO_DIR, "pose_thumbnails")
 LIB_PATH = os.path.join(STUDIO_DIR, "hand_poses_library.json")
 

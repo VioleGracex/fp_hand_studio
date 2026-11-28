@@ -2,7 +2,7 @@
 
 Allows an artist (via 3D Viewport raycast brush) or AI (via MCP) to paint target grip zones
 directly onto any prop mesh, assign which hand surface should hold each zone
-(Thumb Pad, Index Pad, Middle Pad, Ring Pad, Pinky Pad, Palm), visualize them as color-coded
+(Thumb Pad, Index Pad, Middle Pad, Ring Pad, Pinky Pad), visualize them as color-coded
 glowing patches in 3D, and 1-click solve the hand's wrist + fingers onto those painted zones.
 """
 import json
@@ -22,7 +22,6 @@ SURFACE_COLORS = {
     "middle": (0.20, 0.92, 0.35, 0.95),  # Green
     "ring":   (0.22, 0.55, 1.00, 0.95),  # Blue
     "pinky":  (0.75, 0.30, 0.98, 0.95),  # Purple
-    "palm":   (0.15, 0.92, 0.95, 0.95),  # Cyan
 }
 
 PROP_KEY = "fphs_grip_zones"
@@ -238,11 +237,13 @@ def draw_painted_zones_3d():
     gpu.state.blend_set("NONE")
 
 
-def solve_painted_grip(rig, side, prop_obj, pinch_strength=0.55, keyframe=True):
+def solve_painted_grip(rig, side, prop_obj, grip_type=None, keyframe=True):
     """Solve wrist + painted fingers on `side` to grip the painted zones on `prop_obj`."""
     side = side.lower()
     S = side.upper()
-    zones = [z for z in get_prop_zones(prop_obj) if z["side"] == side]
+    if grip_type not in tp.gl.GRIP_TYPES:
+        raise ValueError(f"grip_type is required and must be one of {tp.gl.GRIP_TYPES}.")
+    zones = [z for z in get_prop_zones(prop_obj) if z["side"] == side and z["surface"] in hk.ALL_DIGITS]
     if not zones:
         raise RuntimeError(f"No painted grip zones found on '{prop_obj.name}' for side '{side.upper()}'.")
 
@@ -273,6 +274,10 @@ def solve_painted_grip(rig, side, prop_obj, pinch_strength=0.55, keyframe=True):
             pb_ctrl.matrix = rig.matrix_world.inverted() @ cur_w
             pb_ctrl.scale = (1.0, 1.0, 1.0)
             bpy.context.view_layer.update()
+        if keyframe:  # the moved wrist must be keyed too, or the next frame change drops it
+            pb_ctrl.keyframe_insert(data_path="location")
+            rot_path = "rotation_quaternion" if pb_ctrl.rotation_mode == "QUATERNION" else "rotation_euler"
+            pb_ctrl.keyframe_insert(data_path=rot_path)
 
     # 2. Solve each painted non-thumb finger (curl/splay search toward its painted (c_w, n_w))
     for f in hk.FINGERS:
@@ -330,9 +335,9 @@ def solve_painted_grip(rig, side, prop_obj, pinch_strength=0.55, keyframe=True):
                 hk.set_bone_quat(pb, q, keyframe=keyframe)
         bpy.context.view_layer.update()
 
-    # 4. Verify with real tactile inner-surface physics!
+    # 4. Skin contact and clipping check
     phys = tp.verify_tactile_physics(
-        rig, side, pinch_strength=pinch_strength, check_environment=True, target_prop_name=prop_obj.name
+        rig, side, grip_type=grip_type, check_environment=True, target_prop_name=prop_obj.name
     )
     return {
         "side": side,

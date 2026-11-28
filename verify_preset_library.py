@@ -2,7 +2,7 @@
 and multi-angle labeled visual contact-sheet renderer for all 20 FP Hand Studio presets.
 
 Usage:
-  "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b -P verify_preset_library.py -- \
+  "D:/steam/steamapps/common/Blender/blender.exe" -b -P verify_preset_library.py -- \
     --control-blend <RuthHands_Edit.blend> --rig-fbx <SK_RuthArmsMH.fbx> --out-dir <_work/hand_preset_qa>
 """
 import sys
@@ -12,13 +12,14 @@ import math
 import bpy
 from mathutils import Vector, Quaternion
 
-STUDIO_DIR = r"C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio"
+STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
 ADDON_DIR = os.path.join(STUDIO_DIR, "blender_addon")
 for _p in (STUDIO_DIR, ADDON_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 import hand_kinematics as hk
+import tactile_physics as tp
 import solve_preset_library as spl
 import fp_hand_studio as fphs
 
@@ -26,9 +27,12 @@ argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 def get_arg(flag, default):
     return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else default
 
-CONTROL_BLEND = get_arg("--control-blend", r"C:\Ouiki\UnrealProjects_Framework\TideInHerMirror\_work\hand_edit\RuthHands_Edit.blend")
-RIG_FBX = get_arg("--rig-fbx", r"C:\Ouiki\UnrealProjects_Framework\TideInHerMirror\asset-library\Models\Generated\Characters\SK_RuthArmsMH.fbx")
-OUT_DIR = get_arg("--out-dir", r"C:\Ouiki\UnrealProjects_Framework\TideInHerMirror\_work\hand_preset_qa")
+CONTROL_BLEND = get_arg("--control-blend", "")
+RIG_FBX = get_arg("--rig-fbx", "")
+OUT_DIR = get_arg("--out-dir", "")
+if not (CONTROL_BLEND and RIG_FBX and OUT_DIR):
+    raise SystemExit("Required after --: --control-blend <edit.blend> --rig-fbx <arms.fbx> --out-dir <folder>")
+spl.RIG_FBX = RIG_FBX
 os.makedirs(OUT_DIR, exist_ok=True)
 
 
@@ -206,17 +210,18 @@ def main():
 
     # ------------------------------------------------------------------ 2. Mode B: Control Rig (RuthHands_Edit.blend) + Contact Sheets
     bpy.ops.wm.open_mainfile(filepath=CONTROL_BLEND)
-    rig = bpy.data.objects["RuthArms_Rig"]
-    mesh = bpy.data.objects["RuthArms_Mesh"]
+    rig = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+    mesh = tp.find_rig_mesh(rig)
     rig.animation_data.action = None
     hk.clear_model_cache()
     ctrl_models = {s: hk.get_hand_model(rig, s, force_rebuild=True) for s in ("l", "r")}
     auditors = {s: spl.SkinMeshAuditor(rig, mesh, s) for s in ("l", "r")}
 
     # Hide held props during bare-hand QA contact sheet renders so skin gaps are 100% unobstructed
-    for name in ("SM_MatchboxSleeve", "SM_MatchboxTray", "SM_Match"):
-        if name in bpy.data.objects:
-            bpy.data.objects[name].hide_render = True
+    for held in fphs.prop_meshes_on_bones(rig):
+        held.hide_render = True
+        for child in held.children:
+            child.hide_render = True
 
     scene = bpy.context.scene
     scene.render.engine = "BLENDER_EEVEE"

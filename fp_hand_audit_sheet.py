@@ -7,11 +7,11 @@ opposite hand during close-up views so it never clips the camera, renders 6 clos
 sides around the target prop + the full FP view, and stitches a labeled contact sheet
 with a color legend bar. Non-destructive (never modifies or saves the .blend file).
 
-Usage (from system Python):
-    python _tools/fp_hand_audit_sheet.py \
-        --blend "C:/.../RuthHands_Edit.blend" \
-        --frame 60 --side l --prop SM_MatchboxSleeve \
-        --out "C:/.../audit_colored_sheet.png"
+Usage (from system Python, never saves the .blend):
+    python fp_hand_audit_sheet.py --blend <edit.blend> --side l --prop <mesh> --grip hold --xray --out sheet.png
+
+--grip (pinch|hold) runs the same contact check as the addon, and the badge is its result
+(PASS / FAIL, exit code 2 on FAIL). Without --grip the badge only reports skin inside the prop.
 """
 
 import argparse
@@ -21,7 +21,12 @@ import subprocess
 import sys
 import tempfile
 
-BLENDER_EXE = r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe"
+STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
+if STUDIO_DIR not in sys.path:
+    sys.path.insert(0, STUDIO_DIR)
+import grip_limits as gl  # noqa: E402
+
+BLENDER_EXE = os.environ.get("BLENDER_EXE", r"D:\steam\steamapps\common\Blender\blender.exe")
 
 # High-contrast linear-ish sRGB colors per digit (base -> mid -> distal tip)
 DIGIT_PALETTE = {
@@ -42,15 +47,14 @@ LEGEND_ITEMS = [
     ("Pinky",  (195, 85, 235)),
     ("Palm",   (200, 192, 184)),
     ("Prop 1", (0, 225, 245)),
-    ("Prop 2", (255, 120, 20)),
-    ("Other",  (255, 45, 145)),
+    ("Scene",  (255, 120, 20)),
 ]
 
 # High-contrast prop colors (distinct from Red/Yellow/Green/Blue/Purple fingers)
 PROP_PALETTE = [
     (0.00, 0.82, 0.92),  # Primary target prop: Bright Cyan
-    (0.95, 0.32, 0.02),  # Secondary prop (e.g. tray): Bright Orange
-    (0.95, 0.08, 0.45),  # Tertiary props (e.g. matches): Hot Pink
+    (0.95, 0.32, 0.02),  # Other meshes: Bright Orange
+    (0.95, 0.08, 0.45),  # Hot Pink
     (0.55, 0.92, 0.05),  # Extra prop 4: Chartreuse
     (0.05, 0.85, 0.65),  # Extra prop 5: Mint Teal
 ]
@@ -143,35 +147,31 @@ def _run_inside_blender(args):
         nt.links.new(attr.outputs["Color"], bsdf.inputs["Base Color"])
         nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
 
-    # Pre-build exact local OBB of target prop (immune to open-ended sleeves / non-watertight shells)
+    # Distance to the target prop uses the same signed query as the contact check, so cups,
+    # handles and other non-box shapes are measured against their real surface
     import bmesh
+    from mathutils.bvhtree import BVHTree
+    import tactile_physics as tp
     deps = bpy.context.evaluated_depsgraph_get()
-    prop_obj = bpy.data.objects.get(args.prop) if args.prop else None
-    prop_inv_mat = None
-    obb_min = None
-    obb_max = None
-    do_bvh = args.wireframe or args.xray
-    if do_bvh and prop_obj and prop_obj.type == "MESH":
+    prop_obj = bpy.data.objects.get(args.prop)
+    if not prop_obj or prop_obj.type != "MESH":
+        raise RuntimeError(f"--prop '{args.prop}' is not a mesh in this file.")
+    do_bvh = args.wireframe or args.xray or args.grip is not None
+    prop_query = None
+    if do_bvh:
         prop_eval = prop_obj.evaluated_get(deps)
-        prop_inv_mat = prop_eval.matrix_world.inverted()
         bb = [Vector(c) for c in prop_eval.bound_box]
-        obb_min = Vector((min(c.x for c in bb), min(c.y for c in bb), min(c.z for c in bb)))
-        obb_max = Vector((max(c.x for c in bb), max(c.y for c in bb), max(c.z for c in bb)))
+        local_aabb = (
+            Vector((min(c.x for c in bb), min(c.y for c in bb), min(c.z for c in bb))),
+            Vector((max(c.x for c in bb), max(c.y for c in bb), max(c.z for c in bb))),
+        )
+        world = prop_eval.matrix_world.copy()
+        prop_query = (BVHTree.FromObject(prop_obj, deps), world, world.inverted(), local_aabb)
 
-    def _obb_signed_dist_mm(pt_world):
-        """Exact signed distance (mm) to closed prop OBB: negative = inside (clipping), positive = outside."""
-        p = prop_inv_mat @ pt_world
-        dx_min, dx_max = p.x - obb_min.x, obb_max.x - p.x
-        dy_min, dy_max = p.y - obb_min.y, obb_max.y - p.y
-        dz_min, dz_max = p.z - obb_min.z, obb_max.z - p.z
-        if dx_min > 0.0 and dx_max > 0.0 and dy_min > 0.0 and dy_max > 0.0 and dz_min > 0.0 and dz_max > 0.0:
-            # Inside the box: penetration depth is the smallest distance to any of the 6 faces
-            return -min(dx_min, dx_max, dy_min, dy_max, dz_min, dz_max) * 1000.0
-        # Outside the box: Euclidean distance to clamped point on OBB
-        cx = max(obb_min.x, min(obb_max.x, p.x))
-        cy = max(obb_min.y, min(obb_max.y, p.y))
-        cz = max(obb_min.z, min(obb_max.z, p.z))
-        return (p - Vector((cx, cy, cz))).length * 1000.0
+    def _signed_dist_mm(pt_world):
+        """Signed distance (mm) to the prop surface: negative = inside."""
+        bvh, world, inverse, local_aabb = prop_query
+        return tp._query_bvh_signed(bvh, pt_world, world, inverse, local_aabb)[0] * 1000.0
 
     palm_clip_verts = 0
     palm_max_pen_mm = 0.0
@@ -181,37 +181,26 @@ def _run_inside_blender(args):
     clip_pts = []
     contact_pts = []
 
-    # Optional: import tactile_physics to identify exact distal inner volar pad vertices & pad alignment
+    # Fingertip pad vertices to highlight, plus the real contact check when a grip type is given
     volar_pad_verts = set()
-    pad_align_ok = None
-    pad_align_summary = {}
-    studio_dir = r"C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio"
-    if do_bvh and os.path.isdir(studio_dir):
-        if studio_dir not in sys.path:
-            sys.path.insert(0, studio_dir)
+    check = None
+    check_error = None
+    arm_objs = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+    if do_bvh:
         try:
-            import tactile_physics as tp
-            arm_objs = [o for o in bpy.data.objects if o.type == "ARMATURE"]
-            if arm_objs:
-                rig = arm_objs[0]
-                rmesh = tp.find_rig_mesh(rig)
-                if rmesh:
-                    cls = tp.classify_hand_vertices(rig, rmesh, args.side)
-                    for d_verts in cls.get("distal_volar", {}).values():
-                        for vi, _a in d_verts:
-                            volar_pad_verts.add(vi)
-                phys = tp.verify_tactile_physics(
-                    rig, args.side,
-                    prop_type="box" if args.side == "l" else "match",
-                    check_environment=False,
-                    target_prop_name=args.prop,
-                )
-                pad_align_ok = bool(phys.get("pad_alignment_ok", True))
-                for d_name, d_info in phys.get("per_digit", {}).items():
-                    if d_info.get("touching"):
-                        pad_align_summary[d_name] = d_info.get("pad_align_dot", 0.0)
-        except Exception:
-            pass
+            if not arm_objs:
+                raise RuntimeError("No armature in this file.")
+            rig = arm_objs[0]
+            rmesh = tp.find_rig_mesh(rig)
+            if not rmesh:
+                raise RuntimeError("No skinned hand mesh found.")
+            for d_verts in tp.classify_hand_vertices(rig, rmesh, args.side)["distal_volar"].values():
+                volar_pad_verts.update(vi for vi, _a in d_verts)
+            if args.grip:
+                phys = tp.verify_tactile_physics(rig, args.side, grip_type=args.grip, target_prop_name=args.prop)
+                check = {"passed": phys["passed"], "failures": phys["failures"], "contacts": phys["active_contacts"]}
+        except Exception as exc:  # shown on the sheet as CHECK ERROR, never hidden
+            check_error = f"{type(exc).__name__}: {exc}"
 
     opp_side = "r" if args.side == "l" else "l"
     opp_mask_vgs = []
@@ -222,7 +211,7 @@ def _run_inside_blender(args):
 
         # Evaluate deformed world-space vertex positions if running OBB penetration check
         eval_verts_world = None
-        if prop_inv_mat is not None:
+        if prop_query is not None:
             h_eval = obj.evaluated_get(deps)
             h_mesh = h_eval.to_mesh()
             h_mat_w = h_eval.matrix_world
@@ -264,9 +253,9 @@ def _run_inside_blender(args):
             is_target_side = side_w[opp_side] <= side_w[args.side]
             if is_target_side:
                 keep_verts.append(v.index)
-                if eval_verts_world is not None and prop_inv_mat is not None:
+                if eval_verts_world is not None:
                     vw = eval_verts_world[v.index]
-                    sd_mm = _obb_signed_dist_mm(vw)
+                    sd_mm = _signed_dist_mm(vw)
                     if sd_mm < 0.0:
                         pen_mm = -sd_mm
                         if digit in ("palm", "arm"):
@@ -279,7 +268,7 @@ def _run_inside_blender(args):
                                 finger_max_pen_mm = pen_mm
                         rgb = (1.0, 0.0, 0.35)  # Neon magenta-red penetration highlight
                         clip_pts.append(vw.copy())
-                    elif sd_mm <= 1.5:
+                    elif sd_mm <= gl.TOUCH_GAP_MM:
                         contact_verts += 1
                         contact_pts.append(vw.copy())
 
@@ -305,26 +294,11 @@ def _run_inside_blender(args):
         and not o.name.startswith("WGT_")
         and not o.hide_render
     ]
-    # Sort so target prop gets Prop 1 (Cyan), tray/secondary gets Prop 2 (Orange), etc.
-    def _prop_sort_key(o):
-        if args.prop and o.name == args.prop:
-            return (0, o.name)
-        if "tray" in o.name.lower() and "match_tray" not in o.name.lower():
-            return (1, o.name)
-        return (2, o.name)
-
-    prop_meshes.sort(key=_prop_sort_key)
+    # The target prop is Cyan; other meshes cycle through the remaining colours
+    prop_meshes.sort(key=lambda o: (o.name != args.prop, o.name))
     prop_group_mats = {}
-    for p_obj in prop_meshes:
-        low = p_obj.name.lower()
-        if args.prop and p_obj.name == args.prop:
-            group_idx = 0
-        elif "tray" in low and "match_tray" not in low:
-            group_idx = 1
-        elif "match" in low:
-            group_idx = 2
-        else:
-            group_idx = 3 + (len(prop_group_mats) % (len(PROP_PALETTE) - 3))
+    for index, p_obj in enumerate(prop_meshes):
+        group_idx = 0 if p_obj.name == args.prop else 1 + (index % (len(PROP_PALETTE) - 1))
 
         if group_idx not in prop_group_mats:
             rgb = PROP_PALETTE[group_idx % len(PROP_PALETTE)]
@@ -427,8 +401,8 @@ def _run_inside_blender(args):
             "inside_verts": palm_clip_verts + finger_clip_verts,
             "max_pen_mm": round(max(palm_max_pen_mm, finger_max_pen_mm), 2),
             "contact_verts": contact_verts,
-            "pad_alignment_ok": pad_align_ok,
-            "pad_align_dots": pad_align_summary,
+            "check": check,
+            "check_error": check_error,
         }
         with open(os.path.join(args.tiles_dir, "audit_stats.json"), "w", encoding="utf-8") as f:
             json.dump(stats, f)
@@ -451,7 +425,7 @@ def _run_inside_blender(args):
         m.invert_vertex_group = False
         mask_mods.append((obj, m))
 
-    # Locate target grip center: if prop is small (<0.25m, e.g. matchbox), center on prop;
+    # Locate target grip center: if the prop is small (<0.30m), center on the prop;
     # if prop is long (e.g. 1.4m mop/tool), center on the audited hand's palm (middle_01_{side})!
     prop_obj = bpy.data.objects.get(args.prop) if args.prop else None
     deps = bpy.context.evaluated_depsgraph_get()
@@ -506,21 +480,24 @@ def _run_inside_blender(args):
     print("AUDIT_TILES_DONE")
 
 
-def _stitch_sheet(tiles_dir: str, out_path: str, title: str, tile_w: int, tile_h: int, badge=None):
+def _stitch_sheet(tiles_dir: str, out_path: str, title: str, tile_w: int, tile_h: int, badge=None, notes=()):
     from PIL import Image, ImageDraw
 
     panels = [
-        ("01_front.png",              "1. FRONT (Label)"),
-        ("02_back.png",               "2. BACK (Knuckles)"),
-        ("03_left_thumb_side.png",    "3. LEFT (Thumb Side)"),
-        ("04_right_fingers_side.png", "4. RIGHT (Fingers / Striker)"),
+        ("01_front.png",              "1. FRONT"),
+        ("02_back.png",               "2. BACK"),
+        ("03_left_thumb_side.png",    "3. +X SIDE"),
+        ("04_right_fingers_side.png", "4. -X SIDE"),
         ("05_top.png",                "5. TOP"),
-        ("06_bottom.png",             "6. BOTTOM (Palm Cradle)"),
+        ("06_bottom.png",             "6. BOTTOM"),
     ]
 
     header_h = 56
     sheet_w = tile_w * 3
-    sheet_h = header_h + tile_h * 2
+    fp_path = os.path.join(tiles_dir, "00_fp.png")
+    fp_h = tile_h if os.path.exists(fp_path) else 0
+    note_h = 18 * len(notes) + (8 if notes else 0)
+    sheet_h = header_h + tile_h * 2 + fp_h + note_h
     sheet = Image.new("RGB", (sheet_w, sheet_h), (18, 22, 30))
     draw = ImageDraw.Draw(sheet)
 
@@ -545,6 +522,14 @@ def _stitch_sheet(tiles_dir: str, out_path: str, title: str, tile_w: int, tile_h
         sheet.paste(im, (x, y))
         draw.rectangle([x + 6, y + 6, x + 230, y + 28], fill=(14, 17, 24))
         draw.text((x + 12, y + 11), label, fill=(255, 224, 120))
+
+    if fp_h:
+        fp = Image.open(fp_path).convert("RGB").resize((tile_w * 2, tile_h))
+        y = header_h + tile_h * 2
+        sheet.paste(fp, ((sheet_w - tile_w * 2) // 2, y))
+        draw.text((12, y + 11), "FIRST-PERSON VIEW", fill=(255, 224, 120))
+    for i, line in enumerate(notes):
+        draw.text((16, header_h + tile_h * 2 + fp_h + 4 + 18 * i), line, fill=(255, 190, 190))
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     sheet.save(out_path)
@@ -571,7 +556,9 @@ def main():
     parser.add_argument("--blend", required=True)
     parser.add_argument("--frame", type=int, default=None)
     parser.add_argument("--side", choices=["l", "r"], default="l")
-    parser.add_argument("--prop", default="SM_MatchboxSleeve")
+    parser.add_argument("--prop", required=True, help="Mesh the audited hand is holding.")
+    parser.add_argument("--grip", choices=list(gl.GRIP_TYPES), default=None,
+                        help="Run the contact check; the badge becomes its PASS/FAIL result.")
     parser.add_argument("--out", required=True)
     parser.add_argument("--tiles-dir", default=None)
     parser.add_argument("--title", default=None)
@@ -608,6 +595,8 @@ def main():
         cmd += ["--wireframe"]
     if args.xray:
         cmd += ["--xray"]
+    if args.grip:
+        cmd += ["--grip", args.grip]
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0 or "AUDIT_TILES_DONE" not in proc.stdout:
@@ -617,27 +606,43 @@ def main():
 
     stats_suffix = ""
     badge = None
+    notes = []
+    exit_code = 0
     stats_path = os.path.join(tiles_dir, "audit_stats.json")
-    if (args.wireframe or args.xray) and os.path.exists(stats_path):
+    if args.wireframe or args.xray or args.grip:
         with open(stats_path, "r", encoding="utf-8") as f:
             st = json.load(f)
-        mode_tag = "X-RAY" if args.xray else "WIREFRAME"
         p_pen = st.get("palm_max_pen_mm", 0.0)
         f_pen = st.get("finger_max_pen_mm", 0.0)
-        pad_ok = st.get("pad_alignment_ok")
-        pad_str = "" if pad_ok is None else f" | Pad align: {'PASS' if pad_ok else 'FAIL'}"
+        clipped = p_pen > gl.PALM_PEN_MAX_MM or f_pen > gl.PEN_MAX_MM
         stats_suffix = (
-            f" | {mode_tag} | Palm clip: {st.get('palm_clip_verts', 0)}v ({p_pen:.2f}mm)"
+            f" | Palm clip: {st.get('palm_clip_verts', 0)}v ({p_pen:.2f}mm)"
             f" | Finger clip: {st.get('finger_clip_verts', 0)}v ({f_pen:.2f}mm)"
-            f" | Contact: {st.get('contact_verts', 0)}v{pad_str}"
+            f" | Contact: {st.get('contact_verts', 0)}v"
         )
-        if p_pen > 1.0 or f_pen > 1.5 or (pad_ok is False):
-            badge = ("PAD FAIL" if (pad_ok is False and p_pen <= 1.0 and f_pen <= 1.5) else "CLIP FAIL", (215, 35, 50))
+        check = st.get("check")
+        if st.get("check_error"):
+            badge, exit_code = ("CHECK ERROR", (215, 35, 50)), 1
+            notes = [st["check_error"]]
+        elif check:
+            ok = check["passed"] and not clipped
+            badge = ("PASS", (35, 165, 75)) if ok else ("FAIL", (215, 35, 50))
+            exit_code = 0 if ok else 2
+            notes = list(check["failures"])[:8]
+            if clipped and check["passed"]:
+                notes.append("Skin inside the target prop beyond the limit (sheet measurement).")
         else:
-            badge = ("CLEAN", (35, 165, 75))
+            badge = ("CLIP FAIL", (215, 35, 50)) if clipped else ("NO CLIP", (90, 110, 140))
+            exit_code = 2 if clipped else 0
+            notes = ["Grip not checked (no --grip): this sheet only reports skin inside the target prop."]
+        for line in notes:
+            print("AUDIT:", line)
+        print("AUDIT_RESULT:", badge[0])
 
     title = args.title or f"Audit | {os.path.basename(args.blend)} | F{args.frame} | {args.side.upper()} | {args.prop}{stats_suffix}"
-    _stitch_sheet(tiles_dir, args.out, title, args.tile_w, args.tile_h, badge=badge)
+    _stitch_sheet(tiles_dir, args.out, title, args.tile_w, args.tile_h, badge=badge, notes=notes)
+    if exit_code:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":

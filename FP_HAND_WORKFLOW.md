@@ -1,13 +1,13 @@
 # First-Person Hand Animation Workflow (`FP Hand Studio`)
 
-This reusable workflow works for **every Unreal Engine 5.8 first-person game** in `UnrealProjects_Framework`.
+This reusable workflow works for **every Unreal Engine 5.8 first-person game** in this folder.
 
 ---
 
 ## 1. Generating a Game's Hand-Editing Scene
 Create a small `<Game>/Tools/fp_rig_config.json` pointing to the game's FP arms FBX, props, textures, and camera FOV, then run:
 ```powershell
-python C:\Ouiki\UnrealProjects_Framework\_tools\heavy_lock.py --game <Game> -- "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b -P "C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio\fp_rig_builder.py" -- "<Game>\Tools\fp_rig_config.json"
+python D:\UnrealProjects\_tools\heavy_lock.py --game <Game> -- D:\steam\steamapps\common\Blender\blender.exe -b -P D:\UnrealProjects\_tools\fp_hand_studio\fp_rig_builder.py -- <Game>\Tools\fp_rig_config.json
 ```
 This builds `<Game>/_work/hand_edit/<Game>_FP_Edit.blend` with:
 - **2-Bone Arm IK** (`CTRL_Hand_L`, `CTRL_Hand_R`) + Elbow Poles (`CTRL_Elbow_L`, `CTRL_Elbow_R`) + 90% reach clamp (arms cannot lock straight or stretch).
@@ -27,11 +27,11 @@ This builds `<Game>/_work/hand_edit/<Game>_FP_Edit.blend` with:
 ### Moving Wrists, Props, and Fingers
 - **Move / Rotate Wrists**: Click the green wire box **`CTRL_Hand_L`** or **`CTRL_Hand_R`**. Press **`G`** to move the wrist anywhere in 3D space (elbow & shoulder follow automatically) and **`R`** to rotate the palm logically.
 - **Adjust Elbow Angle**: Click the gold diamond **`CTRL_Elbow_L`** or **`CTRL_Elbow_R`** and press **`G`**.
-- **Seat Held Props**: Click the gold ring **`box_l`** (matchbox) or **`match_r`** (match) and press **`G`** / **`R`** to align the prop in the hand.
+- **Seat Held Props**: Props start hidden below the hands: unhide one in the Outliner (or place it with `set_prop_transform`, which shows it). Click its gold prop ring and press **`G`** / **`R`** to align it in the hand.
 - **Pose Fingers Instantly**: In the **`FP Hand Studio`** sidebar:
   1. Choose **Left**, **Right**, or **Both**.
   2. Adjust **Blend** (`1.0` = full preset, `0.5` = halfway blend).
-  3. Click any preset (**Open Palm**, **Box / Card Hold**, **Pinch (Match / Key)**, **Cylinder Grip**, **Closed Fist**, etc.).
+  3. Click any preset (**Open Palm**, **Box / Card Hold**, **Pinch**, **Cylinder Grip**, **Closed Fist**, etc.).
   4. Fine-tune any individual finger joint with **`R`** — anatomy limits prevent breaking or twisting!
 - **Save Your Own Poses**: Sculpt a great grip → type a name in **Pose Name** → choose **Left** or **Right** → click **`+ Save`**. It is saved to the shared `_tools/fp_hand_studio/hand_poses_library.json` for all future games!
 
@@ -43,8 +43,8 @@ This builds `<Game>/_work/hand_edit/<Game>_FP_Edit.blend` with:
 - **Blocking a multi-beat animation (e.g. Strike):**
   1. Finish your Base Hold pose on **Frame 1** and click **`Save Key (All Controls)`**.
   2. Click **`Save & Copy Pose -> Next Beat`** — this saves Frame 1, jumps forward (`+6` frames by default), and stamps your pose onto the new frame so you only move what changes next!
-  3. Move `CTRL_Hand_R` / `CTRL_Hand_L` into Beat 2 (e.g. match head touching striker) → click **`Save Key (All Controls)`**.
-  4. Repeat for Beat 3 (drag/ignition), Beat 4 (follow-through), and Beat 5 (settle).
+  3. Move `CTRL_Hand_R` / `CTRL_Hand_L` into Beat 2 (the contact moment) → click **`Save Key (All Controls)`**.
+  4. Repeat for Beat 3 (the action), Beat 4 (follow-through), and Beat 5 (settle).
   5. Press **`Spacebar`** to preview playback.
 
 ---

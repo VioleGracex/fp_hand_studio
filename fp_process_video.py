@@ -5,12 +5,13 @@ Generates an MP4 video showing:
   2. Underhand Open Palm + Prop Seating on Left Palm
   3. Final Posed Grip (3/4 orbit)
   4. Color-Coded Finger/Palm/Prop Contact & Penetration 360° Orbit
-  5. Real Blender Rigid-Body Gravity Simulation (96 frames @ 24fps, -9.81 m/s^2)
+  5. Rigid-body drop illustration (72 frames): hand frozen, prop as a convex hull.
+     It has no pass/fail and is NOT evidence that a grip is correct.
 
 Usage:
   python _tools/heavy_lock.py --game LevelMinusTwo -- python _tools/fp_hand_studio/fp_process_video.py \
       --blend LevelMinusTwo/_work/hand_edit/LevelMinusTwo_FP_Edit.blend \
-      --side l --prop SM_Mop --out LevelMinusTwo/_work/hand_edit/process_report.mp4
+      --side l --prop <mesh> --out LevelMinusTwo/_work/hand_edit/process_report.mp4
 """
 import argparse
 import math
@@ -20,17 +21,16 @@ import subprocess
 import sys
 import tempfile
 
-BLENDER_EXE = r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe"
+BLENDER_EXE = os.environ.get("BLENDER_EXE", r"D:\steam\steamapps\common\Blender\blender.exe")
 
 
 def _inside_blender(args):
     import bpy
     from mathutils import Vector, Matrix, Euler
 
-    STUDIO_DIR = r"C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio"
+    STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
     ADDON_PARENT = os.path.join(STUDIO_DIR, "blender_addon")
-    TOOLS_DIR = r"C:\Ouiki\UnrealProjects_Framework\_tools"
-    for p in (STUDIO_DIR, ADDON_PARENT, TOOLS_DIR):
+    for p in (STUDIO_DIR, ADDON_PARENT):
         if p not in sys.path:
             sys.path.insert(0, p)
 
@@ -46,7 +46,9 @@ def _inside_blender(args):
         raise RuntimeError("No armature found in blend.")
 
     mesh_obj = hk.get_hand_model(rig, args.side).mesh
-    prop_obj = bpy.data.objects.get(args.prop) if args.prop else None
+    prop_obj = bpy.data.objects.get(args.prop)
+    if not prop_obj:
+        raise RuntimeError(f"--prop '{args.prop}' not found in this file.")
     if prop_obj:
         prop_obj.hide_viewport = False
         prop_obj.hide_render = False
@@ -116,7 +118,7 @@ def _inside_blender(args):
         _render_frame(f_idx, "1/5  BASE OPEN PALMS (Zero Curl)", f"Rig Scale 1.000 | Straight wrists & open palms | Frame {f_idx}")
         f_idx += 1
 
-    # --- STEP 2: Left Hand Underhand Open Palm + Mop Seated Across Palm ---
+    # --- STEP 2: Audited hand open with the prop in place ---
     if prop_obj:
         prop_obj.hide_render = False
     for pb in rig.pose.bones:
@@ -139,7 +141,7 @@ def _inside_blender(args):
         bpy.context.view_layer.update()
         ang = math.radians(55.0 - 95.0 * (k / 35.0))
         _aim_cam(hand_center + Vector((math.sin(ang) * 0.38, -math.cos(ang) * 0.38, 0.16)), hand_center)
-        _render_frame(f_idx, "3/5  CURL FINGERS & THUMB AROUND SHAFT", f"Curl blend={t*100:.0f}% | 3/4 orbit inspection | Frame {f_idx}")
+        _render_frame(f_idx, "3/5  CURL FINGERS & THUMB INTO THE GRIP", f"Curl blend={t*100:.0f}% | 3/4 orbit inspection | Frame {f_idx}")
         f_idx += 1
 
     # --- STEP 4: Color-Coded Contact & Clipping Audit 360 Orbit ---
@@ -194,7 +196,7 @@ def _inside_blender(args):
         f_idx += 1
 
     # --- STEP 5: Real Blender Rigid-Body Gravity Physics Simulation ---
-    # Restore scene rigid-body world and test whether SM_Mop holds or slips under -9.81 m/s^2 gravity
+    # Illustration only: a frozen hand and a convex-hull prop show a rough drop, with no pass/fail
     if prop_obj and mesh_obj:
         deps = bpy.context.evaluated_depsgraph_get()
         # Freeze a passive copy of the posed hand mesh
@@ -228,7 +230,7 @@ def _inside_blender(args):
 
         for obj_rb, rtype, shape, mass in (
             (hand_rb, "PASSIVE", "MESH", 0.0),
-            (prop_rb, "ACTIVE", "CONVEX_HULL", 1.2),
+            (prop_rb, "ACTIVE", "CONVEX_HULL", args.mass_kg),
         ):
             bpy.context.view_layer.objects.active = obj_rb
             bpy.ops.rigidbody.object_add(type=rtype)
@@ -254,7 +256,7 @@ def _inside_blender(args):
             _aim_cam(both_mid + Vector((0.25, -0.58, 0.22)), both_mid)
             _render_frame(
                 f_idx,
-                "5/5  RIGID-BODY GRAVITY SIMULATION (-9.81 m/s^2)",
+                "5/5  DROP ILLUSTRATION (NOT A GRIP TEST)",
                 f"Sim Frame {sim_f}/72 | Friction=0.65 | Prop displacement: {disp_mm:.1f} mm",
             )
             f_idx += 1
@@ -301,7 +303,8 @@ def main():
     p.add_argument("--blend", required=True)
     p.add_argument("--frame", type=int, default=1)
     p.add_argument("--side", default="l")
-    p.add_argument("--prop", default="SM_Mop")
+    p.add_argument("--prop", required=True)
+    p.add_argument("--mass-kg", type=float, default=0.1, help="Prop mass used by the drop illustration.")
     p.add_argument("--out", required=True)
     p.add_argument("--width", type=int, default=960)
     p.add_argument("--height", type=int, default=540)
@@ -319,7 +322,7 @@ def main():
         cmd = [
             BLENDER_EXE, "--background", "--python", os.path.abspath(__file__), "--",
             "--inside-blender", "--blend", os.path.abspath(args.blend),
-            "--frame", str(args.frame), "--side", args.side, "--prop", args.prop,
+            "--frame", str(args.frame), "--side", args.side, "--prop", args.prop, "--mass-kg", str(args.mass_kg),
             "--out", os.path.abspath(args.out),
             "--width", str(args.width), "--height", str(args.height), "--fps", str(args.fps),
             "--frames-dir", frames_dir,

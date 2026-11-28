@@ -2,7 +2,7 @@
 Works for ANY Parsewave UE5 first-person game via a small JSON config.
 
 Usage:
-  "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b -P fp_rig_builder.py -- <path/to/fp_rig_config.json>
+  "D:/steam/steamapps/common/Blender/blender.exe" -b -P fp_rig_builder.py -- <path/to/fp_rig_config.json>
 """
 import bpy
 import bmesh
@@ -25,10 +25,10 @@ OUT_BLEND = os.path.abspath(os.path.join(GAME, CFG["out_blend"]))
 OUT_DIR = os.path.dirname(OUT_BLEND)
 os.makedirs(OUT_DIR, exist_ok=True)
 EXPORT_DIR = os.path.abspath(os.path.join(GAME, CFG["export_dir"]))
-LIBRARY_PATH = r"C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio\hand_poses_library.json"
+LIBRARY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hand_poses_library.json")
 
 # Ensure shared hand_kinematics & addon helper functions are importable
-STUDIO_DIR = r"C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio"
+STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
 ADDON_PARENT = os.path.join(STUDIO_DIR, "blender_addon")
 for _p in (STUDIO_DIR, ADDON_PARENT):
     if _p not in sys.path:
@@ -45,6 +45,7 @@ scene.render.fps = CFG.get("fps", 30)
 scene.render.resolution_x = 1280
 scene.render.resolution_y = 720
 scene["fp_export_dir"] = EXPORT_DIR
+scene["fphs_prop_bones"] = json.dumps([p["bone"] for p in CFG.get("props", [])])
 scene["fp_hand_library_path"] = LIBRARY_PATH
 
 
@@ -242,7 +243,7 @@ for prop_cfg in CFG.get("props", []):
     bpy.context.view_layer.objects.active = prop_obj
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 
-    # Child meshes (e.g., matchbox tray)
+    # Child meshes (a drawer, lid or tray that moves inside the prop)
     for child_cfg in prop_cfg.get("children", []):
         cmeshes = [o for o in import_fbx(pjoin(child_cfg["fbx"])) if o.type == "MESH"]
         cobj = cmeshes[0]
@@ -265,7 +266,7 @@ for prop_cfg in CFG.get("props", []):
         X = Y.cross(Z).normalized()
         mat_w = Matrix((X, Y, Z)).transposed().to_4x4()
         mat_w.translation = O + Z * prop_cfg.get("offset_z", -0.0075)
-    else:  # match
+    else:  # "shaft": a thin item along bone_dir; set offset_dir in the config
         Z = (bone_head_w(prop_cfg["bone_dir"]) - O).normalized()
         X = (bone_head_w(prop_cfg["bone_n"]) - O).normalized()
         X = (X - Z * X.dot(Z)).normalized()

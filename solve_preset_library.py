@@ -3,7 +3,7 @@ Generates v3 hand_poses_library.json with zero self-overlap, exact millimeter co
 gaps, and 0 AAOS ROM violations on SK_RuthArmsMH.fbx (both Left and Right hands).
 
 Usage:
-  "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b -P solve_preset_library.py -- \
+  "D:/steam/steamapps/common/Blender/blender.exe" -b -P solve_preset_library.py -- \
     --rig-fbx <SK_RuthArmsMH.fbx> --out <hand_poses_library.json>
 """
 import sys
@@ -15,7 +15,7 @@ import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-STUDIO_DIR = r"C:\Ouiki\UnrealProjects_Framework\_tools\fp_hand_studio"
+STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
 if STUDIO_DIR not in sys.path:
     sys.path.insert(0, STUDIO_DIR)
 import hand_kinematics as hk
@@ -25,7 +25,7 @@ argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 def get_arg(flag, default):
     return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else default
 
-RIG_FBX = get_arg("--rig-fbx", r"C:\Ouiki\UnrealProjects_Framework\TideInHerMirror\asset-library\Models\Generated\Characters\SK_RuthArmsMH.fbx")
+RIG_FBX = get_arg("--rig-fbx", "")  # required when this script is run directly
 OUT_JSON = get_arg("--out", os.path.join(STUDIO_DIR, "hand_poses_library.json"))
 
 
@@ -580,4 +580,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if not RIG_FBX:
+        raise SystemExit("Pass --rig-fbx <arms.fbx> after --")
     main()

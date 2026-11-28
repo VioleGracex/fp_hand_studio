@@ -6,9 +6,10 @@ Allows AI agents (Antigravity, Claude, Gemini) to control Blender 5.3's
 FP Hand Studio addon directly:
   1. Live GUI mode (default): connects to Blender's local TCP bridge on 127.0.0.1:9877
      so the user watches poses, wrist sliders, pinch snaps, and keyframes update live.
-  2. Headless fallback: if Blender GUI is not open (or force_headless=True), runs
-     Blender 5.3 in background mode on the target .blend file, invokes the exact same
-     fp_hand_studio.dispatch_mcp_command(), and auto-saves on mutating commands.
+  2. Headless fallback: only when nothing could be sent to a live Blender (or
+     force_headless=True). It needs an explicit blend_path, runs Blender in background
+     mode on that file, calls the same fp_hand_studio.dispatch_mcp_command(), and
+     saves the file only after a successful mutating command.
 """
 
 import json
@@ -18,18 +19,14 @@ import subprocess
 import sys
 
 SERVER_NAME = "fp-hand-studio"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "2.0.5"
 PROTOCOL_VERSION = "2024-11-05"
 
 TCP_HOST = os.environ.get("FPHS_TCP_HOST", "127.0.0.1")
 TCP_PORT = int(os.environ.get("FPHS_TCP_PORT", "9877"))
 BLENDER_EXE = os.environ.get(
     "FPHS_BLENDER_EXE",
-    r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe",
-)
-DEFAULT_BLEND = os.environ.get(
-    "FPHS_DEFAULT_BLEND",
-    r"C:\Ouiki\UnrealProjects_Framework\TideInHerMirror\_work\hand_edit\RuthHands_Edit.blend",
+    r"D:\steam\steamapps\common\Blender\blender.exe",
 )
 ADDON_PARENT_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "blender_addon"
@@ -57,7 +54,8 @@ COMMON_ROUTING_PROPS = {
     },
     "blend_path": {
         "type": "string",
-        "description": "Optional .blend file path used when falling back to headless Blender.",
+        "description": "The .blend you mean to work on. Required for headless runs. In live mode the call "
+            "is refused if Blender has a different file open.",
     },
     "force_headless": {
         "type": "boolean",
@@ -281,8 +279,8 @@ TOOLS = [
     {
         "name": "check_hand_collisions",
         "description": (
-            "Run the exact capsule/OBB collision engine and AAOS anatomical ROM validator "
-            "on a hand. Returns overlap_mm, blocker/hint if obstructed, and any ROM violations."
+            "Quick capsule/box finger collision test and joint range-of-motion check for one hand "
+            "(0.3 mm allowance). Not the mesh-accurate check: use check_grip_contact for that."
         ),
         "inputSchema": _schema(
             {
@@ -295,7 +293,7 @@ TOOLS = [
                 "include_props": {
                     "type": "boolean",
                     "default": True,
-                    "description": "Whether to also test finger collisions against scene props (e.g. matchbox, match).",
+                    "description": "Whether to also test finger collisions against the held props (as boxes).",
                 },
             },
             required=["side"],
@@ -349,6 +347,7 @@ TOOLS = [
                     "default": "r",
                     "description": "Target hand side for 'palm' or 'side' close-up angles.",
                 },
+                "target_prop_name": {"type": "string", "description": "Mesh to aim at for 'three_quarter'."},
                 "out_path": {
                     "type": "string",
                     "description": "Optional output PNG path. Defaults to temp directory.",
@@ -422,17 +421,20 @@ TOOLS = [
     {
         "name": "set_prop_transform",
         "description": (
-            "Position and orient a prop bone (box_l or match_r) by exact mesh OBB center_world_m "
-            "and axes_world ({x, z} or {y, z}) or world_euler_deg; optionally slide SM_MatchboxTray open."
+            "Position and orient a held prop by its prop bone (or bone-parented mesh) name: exact mesh box "
+            "center_world_m and axes_world ({x, z} or {y, z}) or world_euler_deg. Optionally slide a named "
+            "part (drawer, lid, tray) along one local axis."
         ),
         "inputSchema": _schema(
             {
-                "prop": {"type": "string", "enum": ["box_l", "match_r"], "default": "box_l"},
+                "prop": {"type": "string", "description": "Prop bone or mesh name; get_rig_state lists them."},
                 "center_world_m": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                 "axes_world": {"type": "object"},
                 "world_euler_deg": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
-                "tray_open_cm": {"type": "number"},
-                "tray_axis": {"type": "string", "enum": ["x", "y", "z"], "default": "x"},
+                "world_pos_m": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "slide_object": {"type": "string"},
+                "slide_cm": {"type": "number"},
+                "slide_axis": {"type": "string", "enum": ["x", "y", "z"], "default": "x"},
                 "save_key": {"type": "boolean", "default": True},
             },
             required=["prop"],
@@ -456,38 +458,36 @@ TOOLS = [
         ),
     },
     {
-        "name": "verify_grip_physics",
+        "name": "check_grip_contact",
         "description": (
-            "Run real deformed-mesh inner-surface (volar) vertex tactile sensing, Pinch Strength "
-            "holding-force physics, and full scene-wide collision checks (held props + ALL surrounding "
-            "scene items + opposite hand)."
+            "Skin contact and clipping check on the deformed mesh: fingers, nails and palm against the held "
+            "prop, plus other objects and the other hand. Geometry only: no mass, torque or balance."
         ),
         "inputSchema": _schema(
             {
-                "side": {"type": "string", "enum": ["l", "r"], "default": "l"},
-                "prop_type": {"type": "string", "enum": ["box", "match"]},
-                "pinch_strength": {
-                    "type": "number",
-                    "minimum": 0.0,
-                    "maximum": 1.0,
-                    "default": 0.55,
-                    "description": "Grip pressure (0.0 = feather touch, 0.55 = normal hold, 1.0 = firm pinch).",
+                "side": {"type": "string", "enum": ["l", "r"]},
+                "grip_type": {
+                    "type": "string",
+                    "enum": ["pinch", "hold"],
+                    "description": "pinch: thumb and a finger squeeze. hold: 2+ contacts carry or squeeze the prop.",
                 },
-                "check_environment": {
-                    "type": "boolean",
-                    "default": True,
-                    "description": "Also test collisions against all surrounding scene items and the opposite hand.",
+                "target_prop_name": {"type": "string", "description": "Mesh this hand is holding."},
+                "extra_held": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Other meshes that are part of the same held item.",
                 },
-                "target_prop_name": {"type": "string", "description": "Optional explicit target mesh name."},
+                "check_environment": {"type": "boolean", "default": True,
+                                      "description": "false can never pass; use only for quick contact readings."},
             },
-            required=["side"],
+            required=["side", "grip_type", "target_prop_name"],
         ),
     },
     {
         "name": "squeeze_to_contact",
         "description": (
-            "Automatically curl finger(s) smoothly until their real inner-surface vertices touch "
-            "the held prop at the compression depth for pinch_strength, stopping before clipping."
+            "Curl fingers (not the thumb) until their inner skin touches the held prop, backing off if "
+            "they sink in. Each finger reports reached_contact."
         ),
         "inputSchema": _schema(
             {
@@ -497,11 +497,13 @@ TOOLS = [
                     "items": {"type": "string", "enum": ["index", "middle", "ring", "pinky"]},
                     "default": ["index", "middle"],
                 },
-                "pinch_strength": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.55},
+                "pinch_strength": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.55,
+                                   "description": "How deep the soft skin may press (never past the 1.5 mm limit)."},
                 "target_prop_name": {"type": "string"},
+                "grip_type": {"type": "string", "enum": ["pinch", "hold"], "default": "hold"},
                 "save_key": {"type": "boolean", "default": True},
             },
-            required=["side"],
+            required=["side", "target_prop_name"],
         ),
     },
     {
@@ -528,14 +530,14 @@ TOOLS = [
     {
         "name": "paint_grip_zone",
         "description": (
-            "Paint a target grip zone on a prop mesh (e.g. left side of SM_Match for Thumb Pad) "
+            "Paint a target grip zone for one digit on a prop mesh "
             "by face_side ('left','right','top','bottom','front','back') or explicit world_point."
         ),
         "inputSchema": _schema(
             {
-                "prop_name": {"type": "string", "description": "Prop object name (e.g. 'SM_Match', 'SM_MatchboxSleeve')."},
+                "prop_name": {"type": "string", "description": "Prop mesh object name."},
                 "side": {"type": "string", "enum": ["l", "r"], "default": "r"},
-                "surface": {"type": "string", "enum": ["thumb", "index", "middle", "ring", "pinky", "palm"], "default": "thumb"},
+                "surface": {"type": "string", "enum": ["thumb", "index", "middle", "ring", "pinky"], "default": "thumb"},
                 "face_side": {"type": "string", "enum": ["left", "right", "top", "bottom", "front", "back"], "default": "left"},
                 "world_point": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
             },
@@ -545,17 +547,17 @@ TOOLS = [
     {
         "name": "solve_painted_grip",
         "description": (
-            "Solve the hand wrist and fingers onto all painted grip zones on a prop mesh, "
-            "then verify with real tactile inner-surface physics."
+            "Move the wrist and fingers onto the painted finger zones of a prop mesh, "
+            "then run the contact check."
         ),
         "inputSchema": _schema(
             {
                 "side": {"type": "string", "enum": ["l", "r"], "default": "r"},
                 "prop_name": {"type": "string"},
-                "pinch_strength": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.55},
+                "grip_type": {"type": "string", "enum": ["pinch", "hold"]},
                 "save_key": {"type": "boolean", "default": True},
             },
-            required=["side"],
+            required=["side", "prop_name", "grip_type"],
         ),
     },
 ]
@@ -563,23 +565,47 @@ TOOLS = [
 TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
-def _call_live_blender(cmd, args, timeout=30.0):
-    """Attempt to call the running Blender GUI addon over localhost TCP."""
-    payload = (json.dumps({"cmd": cmd, "args": args}) + "\n").encode("utf-8")
-    with socket.create_connection((TCP_HOST, TCP_PORT), timeout=1.5) as sock:
-        sock.settimeout(timeout)
-        sock.sendall(payload)
-        chunks = []
-        while True:
-            chunk = sock.recv(65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            if b"\n" in chunk:
-                break
+class LiveBridgeUnavailable(Exception):
+    """Nothing was sent to a live Blender, so running headless instead is safe."""
+
+
+def _call_live_blender(cmd, args, expect_blend=None, timeout=30.0):
+    """Call the running Blender GUI addon over localhost TCP.
+
+    Only a failed CONNECT raises LiveBridgeUnavailable. Once the request is sent, any
+    failure is a plain error: the command may already have run, so never repeat it.
+    """
+    request = {"cmd": cmd, "args": args}
+    if expect_blend:
+        request["expect_blend"] = os.path.abspath(expect_blend)
+    payload = (json.dumps(request) + "\n").encode("utf-8")
+    try:
+        sock = socket.create_connection((TCP_HOST, TCP_PORT), timeout=3.0)
+    except OSError as exc:
+        raise LiveBridgeUnavailable(str(exc)) from exc
+    try:
+        with sock:
+            sock.settimeout(timeout)
+            sock.sendall(payload)
+            chunks = []
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                if b"\n" in chunk:
+                    break
+    except OSError as exc:
+        raise RuntimeError(
+            f"Lost the live Blender link after sending '{cmd}' ({exc}). It may or may not have run. "
+            "Nothing was run headless. Check with get_rig_state before sending it again."
+        ) from exc
     raw = b"".join(chunks).decode("utf-8").strip()
     if not raw:
-        raise RuntimeError("Empty response from live Blender TCP bridge.")
+        raise RuntimeError(
+            f"Empty reply from live Blender after sending '{cmd}'. It may or may not have run. "
+            "Check with get_rig_state before sending it again."
+        )
     resp = json.loads(raw)
     if not resp.get("ok"):
         raise RuntimeError(resp.get("error", "Unknown error from live Blender."))
@@ -607,7 +633,8 @@ def _call_headless_blender(cmd, args, blend_path):
         "print('FPHS_MCP_JSON:' + json.dumps({'ok': True, 'result': res}))"
     )
     proc = subprocess.run(
-        [BLENDER_EXE, "-b", blend_path, "--python-expr", expr],
+        # --factory-startup: use this repo's addon, never an older installed copy
+        [BLENDER_EXE, "-b", "--factory-startup", blend_path, "--python-expr", expr],
         capture_output=True,
         text=True,
         timeout=120,
@@ -633,15 +660,20 @@ def execute_tool(name, raw_args):
     if name not in TOOL_NAMES:
         raise ValueError(f"Unknown tool: {name}")
     args = dict(raw_args or {})
-    blend_path = args.pop("blend_path", None) or DEFAULT_BLEND
+    blend_path = args.pop("blend_path", None)
     force_headless = bool(args.pop("force_headless", False))
 
+    reason = "force_headless was set"
     if not force_headless:
         try:
-            return _call_live_blender(name, args)
-        except (ConnectionRefusedError, TimeoutError, OSError):
-            pass
+            return _call_live_blender(name, args, expect_blend=blend_path)
+        except LiveBridgeUnavailable as exc:
+            reason = f"no live Blender on {TCP_HOST}:{TCP_PORT} ({exc})"
 
+    if not blend_path:
+        raise RuntimeError(
+            f"Cannot run '{name}' headless ({reason}): pass blend_path. There is no default file."
+        )
     return _call_headless_blender(name, args, blend_path)
 
 

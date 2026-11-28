@@ -8,6 +8,15 @@
 
 ---
 
+## [2.0.5] — 2026-11-29
+- **Safety:** headless runs only when nothing could be sent to a live Blender, and need `blend_path` (no default file). A timeout after sending is an error, never a second run. Live calls are refused when another file is open. A bad client no longer stops the bridge. Headless runs use `--factory-startup`, so they use this repo's addon, not an older installed copy.
+- **Contact check (breaking):** `verify_grip_physics` is now `check_grip_contact`, with required `grip_type` (`pinch`/`hold`) and `target_prop_name`. The palm is tested, nail and side presses are caught, limits live in `grip_limits.py`, and the made-up holding force is gone. The audit sheet uses the same distance query and limits, takes `--grip`, shows the FP view, and shows `CHECK ERROR` instead of hiding errors.
+- **No one-game names:** prop bones are found from the rig; `set_prop_transform` takes any prop and a generic sliding part; placing a prop unhides it. Scripts no longer use fixed `D:` or one-game default paths for their own files. New `install_addon.py`.
+- **False successes:** export, thumb snap, wrist sliders, prop transform and studio camera now raise when they do nothing. Paint solve keys the wrist. Palm painting is removed.
+- **Motion:** `motion_guard.py` has a speed check command and fails when it checked nothing. The three matchbox-only audits are removed. The video drop clip is labelled as an illustration (`--mass-kg`).
+- **Skills:** rewritten as general guides; the matchbox rules are in `Docs/examples/matchbox_grip.md`.
+- Not done: bridge authentication, rig spawner, upper-arm limits, cross-rig retargeter, Paint-to-Grip v2.
+
 ## [2.0.4] — 2026-11-28
 - **Added Inner Volar Pad Orientation Gate (`dot(N_pad, N_prop) <= -0.70`)** in `_tools/fp_hand_studio/tactile_physics.py`:
   - Classifies each digit's distal inner fingerprint patch (`distal_volar`) and computes its world-space mean outward pad normal `N_pad`.

@@ -1,7 +1,7 @@
 {
   "project": "FP Hand Studio",
   "version": "2.6.0",
-  "updated": "2026-11-27",
+  "updated": "2026-11-29",
   "tasks": [
     {
       "id": "FPHS-01",
@@ -101,6 +101,76 @@
       "est_min": 30,
       "took_min": 0,
       "notes": "Paint full highlighted mesh faces (not single dots/lines) and ensure UI region clicks never block Stop/Cancel."
+    },
+    {
+      "id": "FPHS-12",
+      "title": "Bridge + headless fallback safety",
+      "status": "doing",
+      "category": "Review fixes",
+      "est_min": 30,
+      "took_min": 0,
+      "start": "00:45",
+      "notes": "Patched; Blender tests pending."
+    },
+    {
+      "id": "FPHS-13",
+      "title": "Honest grip contact check (palm, nail, one limits table)",
+      "status": "doing",
+      "category": "Review fixes",
+      "est_min": 60,
+      "took_min": 0,
+      "start": "",
+      "notes": "Check, callers and sheet patched; tests pending."
+    },
+    {
+      "id": "FPHS-14",
+      "title": "Remove matchbox hardcoding",
+      "status": "doing",
+      "category": "Review fixes",
+      "est_min": 45,
+      "took_min": 0,
+      "start": "00:48",
+      "notes": ""
+    },
+    {
+      "id": "FPHS-15",
+      "title": "Cut dead code, finish speed check and paint solve",
+      "status": "todo",
+      "category": "Review fixes",
+      "est_min": 25,
+      "took_min": 0,
+      "start": "",
+      "notes": ""
+    },
+    {
+      "id": "FPHS-16",
+      "title": "Rewrite fp-hand-posing and fp-video-report skills",
+      "status": "todo",
+      "category": "Review fixes",
+      "est_min": 20,
+      "took_min": 0,
+      "start": "",
+      "notes": ""
+    },
+    {
+      "id": "FPHS-17",
+      "title": "Blender tests, docs, v2.0.5, reinstall addon",
+      "status": "todo",
+      "category": "Review fixes",
+      "est_min": 45,
+      "took_min": 0,
+      "start": "",
+      "notes": ""
+    },
+    {
+      "id": "FPHS-18",
+      "title": "Review finger surface solver handoff for reuse",
+      "status": "done",
+      "category": "Review fixes",
+      "est_min": 25,
+      "took_min": 8,
+      "start": "00:47",
+      "notes": "Reviewed, not run. Worth rewriting ourselves: curl joint by joint (knuckle outwards). Rest not useful. No author or licence in zip. Not added."
     }
   ]
 }

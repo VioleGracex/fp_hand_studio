@@ -2,9 +2,23 @@
 
 Prevents frantic wrist movement, 360-degree Euler wrap-around spins, and impossible
 joint velocities across all frames (keyframes + in-betweens).
+
+Speed check from system Python (headless, never saves the .blend; exit code 2 on FAIL):
+    python motion_guard.py --blend <edit.blend> --start 1 --end 90 [--fps 30] [--fast 20-34] [--json out.json]
 """
+import argparse
+import json
 import math
-import bpy
+import os
+import subprocess
+import sys
+
+try:
+    import bpy
+except ImportError:  # system Python only launches Blender
+    bpy = None
+
+BLENDER_EXE = os.environ.get("BLENDER_EXE", r"D:\steam\steamapps\common\Blender\blender.exe")
 
 
 def iter_action_fcurves(act):
@@ -175,7 +189,10 @@ def audit_motion_speed(
             prev_frot[bn] = q
 
     return {
-        "passed": len(violations) == 0,
+        # Nothing checked is never a pass
+        "passed": not violations and bool(wrist_bones) and bool(finger_bones) and f1 > f0,
+        "wrist_bones_checked": len(wrist_bones),
+        "finger_bones_checked": len(finger_bones),
         "frames_checked": (f1 - f0 + 1),
         "max_linear_m_s": round(max_lin, 3),
         "max_angular_deg_s": round(max_ang, 1),
@@ -184,189 +201,53 @@ def audit_motion_speed(
     }
 
 
-def audit_collision_sweep(rig, f0, f1, tp_mod, step=2, r_target_fn=None, l_pen_max=1.2):
-    """Run tactile & hand-to-hand collision audit across every `step` frames."""
-    scene = bpy.context.scene
-    worst_l = 0.0
-    sleeve_hits = 0
-    hand_hits = 0
-    warnings = []
-
-    frames = list(range(f0, f1 + 1, step))
-    if frames[-1] != f1:
-        frames.append(f1)
-
-    for fr in frames:
-        scene.frame_set(fr)
-        bpy.context.view_layer.update()
-        pl = tp_mod.verify_tactile_physics(rig, "l", prop_type="box", pinch_strength=0.6, check_environment=True)
-        target_r = r_target_fn(fr) if r_target_fn else "SM_Match"
-        pr = tp_mod.verify_tactile_physics(
-            rig, "r", prop_type="box", pinch_strength=0.6, check_environment=True, target_prop_name=target_r
-        )
-        worst_l = max(worst_l, pl["max_pen_mm"])
-        r_sleeve = [e for e in pr["environment_collisions"] if e["hit_object"] == "SM_MatchboxSleeve"]
-        r_hand = [
-            e for e in pr["environment_collisions"]
-            if any(k in e["hit_object"].lower() for k in ("hand", "ruth", "arm"))
-        ]
-        sleeve_hits += len(r_sleeve)
-        hand_hits += len(r_hand)
-        if pl["max_pen_mm"] > l_pen_max or r_sleeve or r_hand:
-            warnings.append({
-                "frame": fr,
-                "L_pen_mm": round(pl["max_pen_mm"], 2),
-                "R_vs_Sleeve": len(r_sleeve),
-                "R_vs_Hand": len(r_hand),
-                "details": r_sleeve + r_hand,
-            })
-
-    return {
-        "passed": (worst_l <= l_pen_max and sleeve_hits == 0 and hand_hits == 0),
-        "frames_checked": len(frames),
-        "worst_L_pen_mm": round(worst_l, 2),
-        "R_vs_Sleeve_hits": sleeve_hits,
-        "R_vs_Hand_hits": hand_hits,
-        "warnings": warnings,
-    }
+def _parse_windows(values):
+    return [tuple(int(part) for part in value.split("-", 1)) for value in values or []]
 
 
-def audit_prop_motion(prop_obj, f0, f1, fps=30.0, max_lin_cap=0.35, max_ang_cap=120.0):
-    """Audit world-space linear & angular velocity of a prop (e.g. SM_MatchboxSleeve) on every frame."""
-    scene = bpy.context.scene
-    prev_p = None
-    prev_q = None
-    max_lin = 0.0
-    max_ang = 0.0
-    violations = []
+def _cli(argv):
+    parser = argparse.ArgumentParser(description="Wrist and finger speed check on every frame.")
+    parser.add_argument("--blend", required=True)
+    parser.add_argument("--start", type=int, required=True)
+    parser.add_argument("--end", type=int, required=True)
+    parser.add_argument("--fps", type=float, default=30.0)
+    parser.add_argument("--fast", action="append", help="Frame window allowed to move fast, e.g. 20-34. Repeatable.")
+    parser.add_argument("--json", default="", help="Optional path for the full result.")
+    args = parser.parse_args(argv)
+    if args.end <= args.start:
+        parser.error("--end must be after --start: speed needs at least two frames.")
 
-    for fr in range(f0, f1 + 1):
-        scene.frame_set(fr)
-        bpy.context.view_layer.update()
-        W = prop_obj.matrix_world
-        p = W.translation.copy()
-        q = W.to_quaternion()
-        if prev_p is not None:
-            if q.dot(prev_q) < 0.0:
-                q.negate()
-            lin = (p - prev_p).length * fps
-            ang = math.degrees(prev_q.rotation_difference(q).angle) * fps
-            max_lin = max(max_lin, lin)
-            max_ang = max(max_ang, ang)
-            if lin > max_lin_cap:
-                violations.append({"frame": fr, "metric": "prop_linear_m_s", "value": round(lin, 3), "cap": max_lin_cap})
-            if ang > max_ang_cap:
-                violations.append({"frame": fr, "metric": "prop_angular_deg_s", "value": round(ang, 1), "cap": max_ang_cap})
-        prev_p = p
-        prev_q = q
+    if bpy is None:
+        cmd = [BLENDER_EXE, "-b", os.path.abspath(args.blend), "--python-exit-code", "1",
+               "--python", os.path.abspath(__file__), "--", *argv]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("SPEED")]
+        if not lines:
+            print(proc.stdout)
+            print(proc.stderr, file=sys.stderr)
+            return proc.returncode or 1
+        print("\n".join(lines))
+        return 0 if any(ln.startswith("SPEED_RESULT: PASS") for ln in lines) else 2
 
-    return {
-        "passed": len(violations) == 0,
-        "frames_checked": (f1 - f0 + 1),
-        "max_linear_m_s": round(max_lin, 3),
-        "max_angular_deg_s": round(max_ang, 1),
-        "violations": violations,
-    }
+    rig = next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
+    if not rig:
+        raise RuntimeError("No armature in this file.")
+    res = audit_motion_speed(rig, args.start, args.end, fps=args.fps, fast_windows=_parse_windows(args.fast))
+    if args.json:
+        with open(os.path.abspath(args.json), "w", encoding="utf-8") as fh:
+            json.dump(res, fh, indent=2)
+    print(f"SPEED checked {res['frames_checked']} frames, {res['wrist_bones_checked']} wrists, "
+          f"{res['finger_bones_checked']} finger joints")
+    print(f"SPEED max wrist {res['max_linear_m_s']} m/s, {res['max_angular_deg_s']} deg/s, "
+          f"finger {res['max_finger_deg_s']} deg/s")
+    for v in res["violations"][:12]:
+        print(f"SPEED over: frame {v['frame']} {v['bone']} {v['metric']} {v['value']} (cap {v['cap']})")
+    print(f"SPEED_RESULT: {'PASS' if res['passed'] else 'FAIL'} ({len(res['violations'])} over the caps)")
+    return 0 if res["passed"] else 2
 
 
-def audit_palm_and_wall_penetration(
-    rig, sleeve, f0, f1, side="l", step=1, palm_pen_max=1.2, wall_pen_max=0.5, tray=None
-):
-    """Check deformed palm, thenar, & index-finger skin vertices against SM_MatchboxSleeve & SM_MatchboxTray."""
-    scene = bpy.context.scene
-    mesh_obj = next((o for o in rig.children if o.type == "MESH"), None)
-    if not mesh_obj:
-        raise RuntimeError("No child mesh found under rig")
-    if tray is None:
-        tray = bpy.data.objects.get("SM_MatchboxTray")
-
-    suf = f"_{side.lower()}"
-    palm_grp_names = {
-        f"hand{suf}", f"def-hand.{side.lower()}",
-        f"thumb_01{suf}", f"thumb_02{suf}", f"thumb_03{suf}",
-        f"middle_01{suf}", f"middle_02{suf}", f"middle_03{suf}",
-        f"ring_01{suf}", f"ring_02{suf}", f"ring_03{suf}",
-        f"pinky_01{suf}", f"pinky_02{suf}", f"pinky_03{suf}",
-    }
-    idx_grp_names = {f"index_01{suf}", f"index_02{suf}", f"index_03{suf}"}
-
-    vgroups = mesh_obj.vertex_groups
-    palm_gids = {g.index for g in vgroups if g.name.lower() in palm_grp_names}
-    idx_gids = {g.index for g in vgroups if g.name.lower() in idx_grp_names}
-
-    palm_verts = []
-    idx_verts = []
-    for v in mesh_obj.data.vertices:
-        pw = sum(g.weight for g in v.groups if g.group in palm_gids)
-        iw = sum(g.weight for g in v.groups if g.group in idx_gids)
-        if pw >= 0.45:
-            palm_verts.append(v.index)
-        if iw >= 0.35:
-            idx_verts.append(v.index)
-
-    worst_palm = 0.0
-    worst_wall = 0.0
-    worst_palm_fr = f0
-    worst_wall_fr = f0
-    bad_frames = []
-
-    frames = list(range(f0, f1 + 1, step))
-    if frames[-1] != f1:
-        frames.append(f1)
-
-    for fr in frames:
-        scene.frame_set(fr)
-        bpy.context.view_layer.update()
-        deps = bpy.context.evaluated_depsgraph_get()
-        eval_obj = mesh_obj.evaluated_get(deps)
-        eval_me = eval_obj.to_mesh()
-        W_inv = sleeve.matrix_world.inverted() @ eval_obj.matrix_world
-        T_inv = (tray.matrix_world.inverted() @ eval_obj.matrix_world) if tray else None
-
-        fr_palm = 0.0
-        for vi in palm_verts:
-            co = eval_me.vertices[vi].co
-            p = W_inv @ co
-            if -0.018 <= p.x <= 0.018 and -0.0275 <= p.y <= 0.0275 and 0.0 <= p.z <= 0.015:
-                depth = min(0.018 - abs(p.x), 0.0275 - abs(p.y), p.z, 0.015 - p.z) * 1000.0
-                if depth > fr_palm:
-                    fr_palm = depth
-            if T_inv is not None:
-                pt = T_inv @ co
-                if -0.0171 <= pt.x <= 0.0171 and -0.0270 <= pt.y <= 0.0270 and 0.0009 <= pt.z <= 0.0141:
-                    depth_t = min(0.0171 - abs(pt.x), 0.0270 - abs(pt.y), pt.z - 0.0009, 0.0141 - pt.z) * 1000.0
-                    if depth_t > fr_palm:
-                        fr_palm = depth_t
-
-        fr_wall = 0.0
-        for vi in idx_verts:
-            p = W_inv @ eval_me.vertices[vi].co
-            if -0.0275 <= p.y <= 0.0275 and -0.0180 <= p.x <= 0.0180 and 0.0 <= p.z <= 0.0150:
-                # Inside sleeve OBB: check the 4 cardboard wall slabs (~0.8mm thick)
-                if p.z >= 0.0142:
-                    fr_wall = max(fr_wall, min((p.z - 0.0142), (0.0150 - p.z)) * 1000.0)
-                elif p.z <= 0.0008:
-                    fr_wall = max(fr_wall, min((0.0008 - p.z), p.z) * 1000.0)
-                if p.x <= -0.0172:
-                    fr_wall = max(fr_wall, min((p.x - (-0.0180)), ((-0.0172) - p.x)) * 1000.0)
-                elif p.x >= 0.0172:
-                    fr_wall = max(fr_wall, min((0.0180 - p.x), (p.x - 0.0172)) * 1000.0)
-
-        eval_obj.to_mesh_clear()
-
-        if fr_palm > worst_palm:
-            worst_palm, worst_palm_fr = fr_palm, fr
-        if fr_wall > worst_wall:
-            worst_wall, worst_wall_fr = fr_wall, fr
-        if fr_palm > palm_pen_max or fr_wall > wall_pen_max:
-            bad_frames.append({"frame": fr, "palm_pen_mm": round(fr_palm, 2), "wall_pen_mm": round(fr_wall, 2)})
-
-    return {
-        "passed": (worst_palm <= palm_pen_max and worst_wall <= wall_pen_max),
-        "frames_checked": len(frames),
-        "worst_palm_pen_mm": round(worst_palm, 2),
-        "worst_palm_frame": worst_palm_fr,
-        "worst_wall_pen_mm": round(worst_wall, 2),
-        "worst_wall_frame": worst_wall_fr,
-        "bad_frames": bad_frames,
-    }
+if __name__ == "__main__":
+    raw = sys.argv[sys.argv.index("--") + 1:] if bpy is not None and "--" in sys.argv else sys.argv[1:]
+    code = _cli(raw)
+    if bpy is None:
+        sys.exit(code)
