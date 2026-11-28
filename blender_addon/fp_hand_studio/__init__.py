@@ -1,7 +1,7 @@
 bl_info = {
     "name": "FP Hand Studio",
     "author": "Ouiki / Parsewave Pipeline",
-    "version": (2, 0, 5),
+    "version": (2, 0, 6),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar (N) > FP Hand Studio",
     "description": "Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard (blocks overlap & guides which finger to move), clamped wrist sliders, Unity gizmos, and 1-click UE5 FBX bake & export.",
@@ -2112,9 +2112,148 @@ CLASSES = (
 )
 
 
-# ------------------------------------------------------------------ Shared MCP Command Dispatcher (Live + Headless)
+# ------------------------------------------------------------------ Pose Safety Gate (every MCP / headless change)
+# The live Collision Guard only runs from the depsgraph handler in an open window (Pose mode,
+# active bone). Scripted and headless calls never trigger it, so every pose-changing command
+# is checked here instead and refused (pose and keys rolled back) if it makes the hand worse.
+POSE_CHANGING_COMMANDS = {
+    "apply_hand_preset", "apply_finger_preset", "set_wrist_sliders", "move_wrist",
+    "snap_thumb_pinch", "set_hand_transform", "set_prop_transform", "set_finger_angles",
+    "squeeze_to_contact", "solve_painted_grip",
+}
+GATE_WORSEN_MM = 0.2  # a fault already present may not grow by more than this
+
+
+def _pose_safety_state(rig):
+    """Per side: finger-finger/palm overlap, deepest prop overlap, and joint-limit violations."""
+    import grip_limits as gl
+    out = {}
+    for s in ("l", "r"):
+        try:
+            m = hk.get_hand_model(rig, s)
+        except Exception:
+            continue
+        fk_w, _ = m.fk_from_live_rig(use_world=True)
+        self_ov, self_hit = m.check_collisions(fk_w, prop_obbs=[], margin=0.0003)
+        prop_obbs = _collect_prop_obbs(rig, s)
+        prop_ov, prop_hit = (0.0, None)
+        if prop_obbs:
+            all_ov, all_hit = m.check_collisions(fk_w, prop_obbs=prop_obbs, margin=0.0003)
+            if all_hit and all_hit["blocker"] in {n for n, _ in prop_obbs}:
+                prop_ov, prop_hit = all_ov, all_hit
+        out[s] = {
+            "self_mm": self_ov * 1000.0,
+            "self_hint": self_hit["hint"] if self_hit else None,
+            "prop_mm": prop_ov * 1000.0,
+            "prop_hint": prop_hit["hint"] if prop_hit else None,
+            "rom": set(m.measure_rom_violations()),
+        }
+    out["_limits"] = (gl.ENV_PEN_MAX_MM, gl.PEN_MAX_MM)
+    return out
+
+
+def _pose_safety_faults(before, after):
+    self_max, prop_max = after["_limits"]
+    faults = []
+    for s in ("l", "r"):
+        if s not in after:
+            continue
+        a = after[s]
+        b = before.get(s, {"self_mm": 0.0, "prop_mm": 0.0, "rom": set()})
+        if a["self_mm"] > self_max and a["self_mm"] > b["self_mm"] + GATE_WORSEN_MM:
+            faults.append(f"{s.upper()} hand: {a['self_hint']} ({a['self_mm']:.1f} mm, was {b['self_mm']:.1f})")
+        if a["prop_mm"] > prop_max and a["prop_mm"] > b["prop_mm"] + GATE_WORSEN_MM:
+            faults.append(f"{s.upper()} hand into prop: {a['prop_hint']} ({a['prop_mm']:.1f} mm, limit {prop_max})")
+        for v in sorted(a["rom"] - b["rom"]):
+            faults.append(f"{s.upper()} joint limit: {v}")
+    return faults
+
+
+def _snapshot_pose(rig):
+    snap = {pb.name: pb.matrix_basis.copy() for pb in rig.pose.bones}
+    ad = rig.animation_data
+    act = ad.action if ad else None
+    slot_id = None
+    if act is not None and hasattr(ad, "action_slot") and ad.action_slot is not None:
+        slot_id = ad.action_slot.identifier
+    backup = act.copy() if act is not None else None
+    if backup is not None:
+        backup.use_fake_user = False
+    return snap, act, backup, slot_id
+
+
+def _restore_pose(rig, snapshot):
+    snap, act, backup, slot_id = snapshot
+    if backup is not None and act is not None:
+        name = act.name
+        backup.use_fake_user = act.use_fake_user
+        act.use_fake_user = False
+        act.name = name + "__fphs_refused"  # free the name before the backup takes it
+        rig.animation_data.action = backup
+        if slot_id and hasattr(rig.animation_data, "action_slot"):
+            for sl in backup.slots:
+                if sl.identifier == slot_id:
+                    rig.animation_data.action_slot = sl
+                    break
+        if act.users == 0:
+            bpy.data.actions.remove(act)
+        backup.name = name
+    for pb in rig.pose.bones:
+        if pb.name in snap:
+            pb.matrix_basis = snap[pb.name]
+    bpy.context.view_layer.update()
+
+
+def _drop_snapshot(snapshot):
+    backup = snapshot[2]
+    if backup is not None and backup.users == 0:
+        bpy.data.actions.remove(backup)
+
+
 def dispatch_mcp_command(cmd, args=None):
-    """Execute an FP Hand Studio command safely on Blender's main thread (works in both Live GUI and Headless)."""
+    """Run a command; pose-changing ones pass the safety gate or are rolled back and refused."""
+    args = args or {}
+    if cmd not in POSE_CHANGING_COMMANDS:
+        return _dispatch_mcp_command_raw(cmd, args)
+    ctx = bpy.context
+    if args.get("frame") is not None:
+        ctx.scene.frame_set(int(args["frame"]))
+    rig = get_active_rig(ctx)
+    if not rig:
+        return _dispatch_mcp_command_raw(cmd, args)
+    global _GUARD_BUSY
+    snapshot = _snapshot_pose(rig)
+    before = _pose_safety_state(rig)
+    _GUARD_BUSY = True  # keep the live handler from fighting the scripted change
+    try:
+        res = _dispatch_mcp_command_raw(cmd, args)
+        bpy.context.view_layer.update()
+        after = _pose_safety_state(rig)
+    except Exception:
+        _restore_pose(rig, snapshot)
+        raise
+    finally:
+        _GUARD_BUSY = False
+    faults = _pose_safety_faults(before, after)
+    if faults:
+        _restore_pose(rig, snapshot)
+        msg = f"REFUSED '{cmd}': pose and keys rolled back. " + "; ".join(faults)
+        ctx.scene.fphs.last_status = msg[:250]
+        raise RuntimeError(msg)
+    _drop_snapshot(snapshot)
+    if isinstance(res, dict):
+        res["safety_gate"] = {
+            s: {"self_overlap_mm": round(after[s]["self_mm"], 2),
+                "prop_overlap_mm": round(after[s]["prop_mm"], 2),
+                "rom_violations": len(after[s]["rom"])}
+            for s in ("l", "r") if s in after
+        }
+    return res
+
+
+# ------------------------------------------------------------------ Shared MCP Command Dispatcher (Live + Headless)
+def _dispatch_mcp_command_raw(cmd, args=None):
+    """Execute an FP Hand Studio command on Blender's main thread (no safety gate; call dispatch_mcp_command)."""
     args = args or {}
     ctx = bpy.context
     scene = ctx.scene

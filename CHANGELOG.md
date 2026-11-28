@@ -8,6 +8,9 @@
 
 ---
 
+## [2.0.6] — 2026-11-29
+- **Safety gate on every scripted change:** the live Collision Guard only ran from the open window (Pose mode, active bone), so MCP and headless calls skipped it and a finger-into-palm pose was saved unseen. `dispatch_mcp_command` now checks every pose-changing command (`apply_hand_preset`, `apply_finger_preset`, `set_wrist_sliders`, `move_wrist`, `snap_thumb_pinch`, `set_hand_transform`, `set_prop_transform`, `set_finger_angles`, `squeeze_to_contact`, `solve_painted_grip`) for finger-finger/palm overlap, hand-into-prop depth and new joint-limit breaks. If the command makes any of them worse past `grip_limits.py`, the pose and keys are rolled back and the call fails with `REFUSED` and the reason. A successful call returns a `safety_gate` summary.
+
 ## [2.0.5] — 2026-11-29
 - **Safety:** headless runs only when nothing could be sent to a live Blender, and need `blend_path` (no default file). A timeout after sending is an error, never a second run. Live calls are refused when another file is open. A bad client no longer stops the bridge. Headless runs use `--factory-startup`, so they use this repo's addon, not an older installed copy.
 - **Contact check (breaking):** `verify_grip_physics` is now `check_grip_contact`, with required `grip_type` (`pinch`/`hold`) and `target_prop_name`. The palm is tested, nail and side presses are caught, limits live in `grip_limits.py`, and the made-up holding force is gone. The audit sheet uses the same distance query and limits, takes `--grip`, shows the FP view, and shows `CHECK ERROR` instead of hiding errors.
