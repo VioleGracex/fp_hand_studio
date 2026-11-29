@@ -63,7 +63,8 @@ BIP01_BONE_MAP = {
     "digits": {"thumb": "0", "index": "1", "middle": "2", "ring": "3", "pinky": "4"},
     "segments": ["", "1", "2"],
     "side": {"l": "L", "r": "R"},
-    "limbs": ["Bip01 {S} Forearm", "Bip01 {S} UpperArm"],
+    "limbs": ["Bip01 {S} Forearm", "Bip01 {S} UpperArm", "Bip01 {S} ForeTwist", "Bip01 {S} ForeTwist1",
+              "Bip01 {S} ForeTwist2"],   # Biped forearm twist bones, when a rig has them
     # Biped bones run along their local X; Blender's imported tails are not the next joint.
     "tails_unreliable": True,
     # Biped digits flex about local Z with the pad on local +Y (measured on Rocketbox Female_Adult_13: finger +Y is
