@@ -45,6 +45,9 @@ MUTATING_COMMANDS = {
     "squeeze_to_contact",
     "paint_grip_zone",
     "solve_painted_grip",
+    "close_to_contact",
+    "thumb_to_face",
+    "rest_curl",
 }
 
 COMMON_ROUTING_PROPS = {
@@ -558,6 +561,62 @@ TOOLS = [
                 "save_key": {"type": "boolean", "default": True},
             },
             required=["side", "prop_name", "grip_type"],
+        ),
+    },
+    {
+        "name": "close_to_contact",
+        "description": (
+            "Close one digit joint by joint on the deformed skin: MCP until the finger touches the held prop, "
+            "then PIP, then DIP (thumb: MCP then IP). Every step is clamped to the joint limits table; a joint "
+            "that reaches its limit first stops and reports the gap in mm. Passes the safety gate."
+        ),
+        "inputSchema": _schema(
+            {
+                "side": {"type": "string", "enum": ["l", "r"], "default": "r"},
+                "finger": {"type": "string", "enum": ["thumb", "index", "middle", "ring", "pinky"]},
+                "target_prop_name": {"type": "string"},
+                "extra_held": {"type": "array", "items": {"type": "string"}},
+                "joints": {"type": "array", "items": {"type": "string", "enum": ["mcp", "pip", "dip", "ip"]}},
+                "step_deg": {"type": "number", "minimum": 0.5, "maximum": 5.0, "default": 2.0},
+                "save_key": {"type": "boolean", "default": True},
+            },
+            required=["side", "finger", "target_prop_name"],
+        ),
+    },
+    {
+        "name": "thumb_to_face",
+        "description": (
+            "Aim the thumb pad at a point on a prop face (5-DOF thumb solver, pad facing into the face), then "
+            "close thumb MCP and IP to skin contact. Passes the safety gate."
+        ),
+        "inputSchema": _schema(
+            {
+                "side": {"type": "string", "enum": ["l", "r"], "default": "l"},
+                "target_prop_name": {"type": "string"},
+                "point_world": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "normal_world": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                                 "description": "Outward normal of the face at the point."},
+                "extra_held": {"type": "array", "items": {"type": "string"}},
+                "gap_mm": {"type": "number", "minimum": 0.0, "maximum": 3.0, "default": 0.3},
+                "save_key": {"type": "boolean", "default": True},
+            },
+            required=["side", "target_prop_name", "point_world", "normal_world"],
+        ),
+    },
+    {
+        "name": "rest_curl",
+        "description": (
+            "Curl fingers that hold nothing in a natural cascade (MCP <= PIP, DIP = 0.66 PIP) until each touches "
+            "a neighbouring finger or the palm, never entering a held prop. Passes the safety gate."
+        ),
+        "inputSchema": _schema(
+            {
+                "side": {"type": "string", "enum": ["l", "r"], "default": "r"},
+                "fingers": {"type": "array", "items": {"type": "string", "enum": ["index", "middle", "ring", "pinky"]}},
+                "avoid_props": {"type": "array", "items": {"type": "string"}},
+                "save_key": {"type": "boolean", "default": True},
+            },
+            required=["side", "fingers"],
         ),
     },
 ]

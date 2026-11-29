@@ -70,6 +70,8 @@ def classify_hand_vertices(rig, mesh_obj, side):
         f"lowerarm_twist_02_{side}",
         f"upperarm_{side}",
     }
+    if m.scheme.get("limbs"):  # rigs named by a bone map (e.g. "Bip01 L Forearm")
+        limb_bone_names.update(m.scheme["limbs"](side))
 
     # Precompute approximate area per vertex (mm^2) from adjacent faces
     mesh = mesh_obj.data
@@ -156,6 +158,13 @@ def _query_bvh_signed(bvh, pt_w, W_obj, W_obj_inv, local_aabb=None, is_world_bvh
             return 999.0, pt_w, Vector((0, 0, 1))
         diff = pt_w - loc
         sgn = 1.0 if diff.dot(norm) >= 0.0 else -1.0
+        # Same rule as for props below: a point outside the surface's bounding box can never be inside it
+        # (the face-normal sign is unreliable where the nearest feature is an edge, e.g. far from the other hand).
+        if local_aabb is not None:
+            mn, mx = local_aabb
+            if (pt_w.x < mn.x or pt_w.x > mx.x or pt_w.y < mn.y or pt_w.y > mx.y
+                    or pt_w.z < mn.z or pt_w.z > mx.z):
+                sgn = 1.0
         return sgn * dist, loc, norm.normalized()
 
     pt_l = W_obj_inv @ pt_w
@@ -269,7 +278,10 @@ def verify_tactile_physics(
         if check_environment:
             opp_bvh = _build_opposite_hand_bvh(eval_mesh, W_hand, cls_other["side_vert_set"])
             if opp_bvh is not None:
-                env_objs.append((f"OppositeHand_{other_side.upper()}", opp_bvh, Matrix.Identity(4), Matrix.Identity(4), None, True))
+                opp_w = [W_hand @ eval_mesh.vertices[vi].co for vi in cls_other["side_vert_set"]]
+                opp_box = (Vector((min(p.x for p in opp_w), min(p.y for p in opp_w), min(p.z for p in opp_w))),
+                           Vector((max(p.x for p in opp_w), max(p.y for p in opp_w), max(p.z for p in opp_w))))
+                env_objs.append((f"OppositeHand_{other_side.upper()}", opp_bvh, Matrix.Identity(4), Matrix.Identity(4), opp_box, True))
 
         hud_touch, hud_clip, failures = [], [], []
 
@@ -501,7 +513,10 @@ def squeeze_fingers_to_surface(rig, side, fingers=None, pinch_strength=0.55, tar
             if deepest > deepest_mm:
                 mcp, pip, dip = max(0.0, mcp - 3.0), max(0.0, pip - 4.0), max(0.0, dip - 2.0)
             else:
-                mcp, pip, dip = min(88.0, mcp + 3.5), min(98.0, pip + 4.5), min(75.0, dip + 2.5)
+                # caps a little inside the one limits table (hand_kinematics.LIMITS)
+                mcp = min(hk.LIMITS["MCP"][1] - 2.0, mcp + 3.5)
+                pip = min(hk.LIMITS["PIP"][1] - 2.0, pip + 4.5)
+                dip = min(hk.LIMITS["DIP"][1] - 5.0, dip + 2.5)
             quats = m.finger_quats_anat(f, sp, mcp, pip, dip, spread_ref="closed")
             for idx, dname in enumerate(m.chain[f], start=1):
                 bname, is_ctrl = hk.resolve_digit_bone(rig, scheme, f, idx, side)

@@ -10,6 +10,7 @@ Imported identically by:
 Zero external dependencies beyond bpy / mathutils.
 """
 import math
+import os
 import bpy
 from mathutils import Vector, Quaternion, Matrix, Euler
 
@@ -47,6 +48,108 @@ SCHEMES = [
     },
 ]
 
+
+# ------------------------------------------------------------------ Bone maps (game config) and the one limits table
+# A bone map describes a rig's hand bone names as templates, so no game is hard-coded here:
+#   {"name": "...", "hand": "Bip01 {S} Hand", "finger": "Bip01 {S} Finger{d}{seg}",
+#    "digits": {"thumb": "0", "index": "1", ...}, "segments": ["", "1", "2"],
+#    "side": {"l": "L", "r": "R"}, "limbs": ["Bip01 {S} Forearm", "Bip01 {S} UpperArm"],
+#    "tails_unreliable": true}
+# {S} is the side token, {d} the digit token, {seg} the segment token (proximal, middle, distal).
+BIP01_BONE_MAP = {
+    "name": "Bip01 (3ds Max Biped / Rocketbox)",
+    "hand": "Bip01 {S} Hand",
+    "finger": "Bip01 {S} Finger{d}{seg}",
+    "digits": {"thumb": "0", "index": "1", "middle": "2", "ring": "3", "pinky": "4"},
+    "segments": ["", "1", "2"],
+    "side": {"l": "L", "r": "R"},
+    "limbs": ["Bip01 {S} Forearm", "Bip01 {S} UpperArm"],
+    # Biped bones run along their local X; Blender's imported tails are not the next joint.
+    "tails_unreliable": True,
+    # Biped digits flex about local Z with the pad on local +Y (measured on Rocketbox Female_Adult_13: finger +Y is
+    # within 14 deg of the palm normal from joint positions; the generic thumb pad guess was 40 deg off the thumb's
+    # own flexion plane, so pinches pressed with the side of the thumb).
+    "thumb_pad_axis": "bone_y",
+}
+
+
+def scheme_from_bone_map(bm):
+    """Build a SCHEMES entry from a bone map dict (see BIP01_BONE_MAP)."""
+    side_tok = dict(bm.get("side") or {"l": "l", "r": "r"})
+    digits = dict(bm["digits"])
+    segs = list(bm.get("segments") or ["1", "2", "3"])
+    hand_t, finger_t = bm["hand"], bm["finger"]
+    return {
+        "name": bm.get("name", "bone map"),
+        "hand": lambda s: hand_t.format(S=side_tok[s]),
+        "finger": lambda f, i, s: finger_t.format(S=side_tok[s], d=digits[f], seg=segs[i - 1]),
+        "limbs": lambda s: [t.format(S=side_tok[s]) for t in bm.get("limbs", [])],
+        "side_prefix": lambda s: hand_t.split("{S}")[0] + side_tok[s] + " " if "{S} " in hand_t else None,
+        "tails_unreliable": bool(bm.get("tails_unreliable", False)),
+        "thumb_pad_axis": bm.get("thumb_pad_axis"),
+    }
+
+
+SCHEMES.append(scheme_from_bone_map(BIP01_BONE_MAP))
+
+
+def add_bone_map(bm, first=True):
+    """Register a game's bone map (from its config) ahead of the built-in schemes."""
+    sc = scheme_from_bone_map(bm)
+    SCHEMES.insert(0 if first else len(SCHEMES), sc)
+    return sc
+
+
+def apply_limits_table(mod):
+    """Read the game's ONE hand limits table (a module with FINGER, SPREAD, TWIST, THUMB, like
+    TideInHerMirror/Tools/hand_limits.py) into LIMITS, so the studio never keeps its own copy."""
+    LIMITS["MCP"] = tuple(mod.FINGER["MCP"])
+    LIMITS["PIP"] = tuple(mod.FINGER["PIP"])
+    LIMITS["DIP"] = tuple(mod.FINGER["DIP"])
+    LIMITS["SPREAD"] = float(mod.SPREAD)
+    LIMITS["TWIST"] = float(mod.TWIST)
+    LIMITS["THUMB_CONE"] = float(mod.THUMB["base"])
+    LIMITS["THUMB_ROLL"] = tuple(mod.THUMB["roll"])
+    LIMITS["THUMB_MCP"] = tuple(mod.THUMB["MCP"])
+    LIMITS["THUMB_IP"] = tuple(mod.THUMB["IP"])
+    LIMITS["_source"] = getattr(mod, "__file__", "module")
+    return LIMITS
+
+
+def load_limits_file(path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fphs_game_hand_limits", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return apply_limits_table(mod)
+
+
+def load_game_config(path):
+    """Optional game config (JSON): 'bone_map' adds a scheme, 'hand_limits' points at the limits table."""
+    import json
+    with open(path, "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    if cfg.get("bone_map"):
+        add_bone_map(cfg["bone_map"])
+    lim = cfg.get("hand_limits")
+    if lim:
+        if not os.path.isabs(lim):
+            lim = os.path.join(os.path.dirname(os.path.abspath(path)), lim)
+        load_limits_file(lim)
+    return cfg
+
+
+def _load_from_env():
+    lim = os.environ.get("FPHS_HAND_LIMITS")
+    if lim and os.path.isfile(lim):
+        load_limits_file(lim)
+    cfg = os.environ.get("FPHS_GAME_CONFIG")
+    if cfg and os.path.isfile(cfg):
+        load_game_config(cfg)
+
+
+_load_from_env()
+
 # Default human skin capsule radii (metres) used as fallback if no mesh attached
 DEFAULT_RADII = {
     "thumb":  (0.0115, 0.0092, 0.0080),
@@ -64,6 +167,8 @@ def clamp(v, lo, hi):
 def side_from_name(name):
     low = name.lower()
     if low.endswith(("_l", ".l")) or low.startswith("left"):
+        return "l"
+    if " l " in f" {low} ":  # Bip01-style "Bip01 L Finger1"
         return "l"
     return "r"
 
@@ -308,7 +413,11 @@ class HandModel:
                     v_seg = b.tail_local - b.head_local
                 yw = v_seg.normalized()
                 if d == "thumb":
-                    zw = thumb_pad_ref - yw * thumb_pad_ref.dot(yw)
+                    pad_ref = thumb_pad_ref
+                    if self.scheme.get("thumb_pad_axis") == "bone_y":  # the rig's own thumb flexion plane
+                        by_ = rm3.col[1].normalized()
+                        pad_ref = by_ if by_.dot(thumb_pad_ref) >= 0.0 else -by_
+                    zw = pad_ref - yw * pad_ref.dot(yw)
                     if zw.length < 1e-6:
                         zw = P - yw * P.dot(yw)
                     zw.normalize()
@@ -380,6 +489,11 @@ class HandModel:
                 self.closed_alpha[f] = self.rest_alpha[f] + clamp(self.closed_alpha[f] - self.rest_alpha[f], -24.0, 24.0)
 
     def _find_skinned_mesh(self, rig):
+        # The skin is the mesh deformed by this rig; bone-parented props are children of the rig too.
+        skinned = [o for o in bpy.data.objects if o.type == "MESH"
+                   and any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers)]
+        if skinned:
+            return max(skinned, key=lambda o: len(o.data.vertices))
         for o in bpy.data.objects:
             if o.type == "MESH":
                 if o.parent == rig or any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers):
@@ -404,6 +518,8 @@ class HandModel:
                 b = bones[bname]
                 a = b.head_local
                 u = (b.tail_local - a)
+                if self.scheme.get("tails_unreliable"):  # length axis from the joint positions instead
+                    u = self.rest_dir_arm[bname] * self.seg_len[bname]
                 L = u.length
                 if L < 1e-5:
                     continue
