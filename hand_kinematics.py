@@ -17,7 +17,9 @@ from mathutils import Vector, Quaternion, Matrix, Euler
 FINGERS = ("index", "middle", "ring", "pinky")
 ALL_DIGITS = ("thumb", "index", "middle", "ring", "pinky")
 
-# Verified AAOS limits matching TideInHerMirror/Tools/hand_limits.py
+# Joint limits come from the shared full-body table (_shared/JointROM/joint_rom.json, 'pose' values), found through
+# FPHS_JOINT_ROM or at its usual place beside _tools. A game's own table (FPHS_HAND_LIMITS / game config) overrides it.
+# The numbers typed below are only a last resort for a copy of the tool used where the table is missing.
 LIMITS = {
     "MCP": (-5.0, 90.0),
     "PIP": (-5.0, 100.0),
@@ -28,7 +30,34 @@ LIMITS = {
     "THUMB_ROLL": (-10.0, 55.0),
     "THUMB_MCP": (0.0, 55.0),
     "THUMB_IP": (0.0, 75.0),
+    "_source": "built-in fallback",
 }
+
+
+def _load_joint_rom():
+    import importlib.util
+    import os
+    cands = [os.environ.get("FPHS_JOINT_ROM", ""),
+             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_shared", "JointROM", "joint_rom.py")]
+    for c in cands:
+        if c and os.path.isdir(c):
+            c = os.path.join(c, "joint_rom.py")
+        if c and os.path.isfile(c):
+            spec = importlib.util.spec_from_file_location("fphs_joint_rom", c)
+            R = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(R)
+            LIMITS.update({
+                "MCP": R.pose("fingers", "MCP"), "PIP": R.pose("fingers", "PIP"), "DIP": R.pose("fingers", "DIP"),
+                "SPREAD": R.pose("fingers", "spread"), "TWIST": R.limit("fingers", "twist_tolerance"),
+                "THUMB_CONE": R.pose("thumb", "CMC_swing"), "THUMB_ROLL": R.pose("thumb", "CMC_roll"),
+                "THUMB_MCP": R.pose("thumb", "MCP"), "THUMB_IP": R.pose("thumb", "IP"),
+                "_source": os.path.normpath(c),
+            })
+            return True
+    return False
+
+
+_load_joint_rom()
 
 SCHEMES = [
     {
