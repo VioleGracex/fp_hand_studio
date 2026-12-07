@@ -32,7 +32,7 @@ This builds `<Game>/_work/hand_edit/<Game>_FP_Edit.blend` with:
   1. Choose **Left**, **Right**, or **Both**.
   2. Adjust **Blend** (`1.0` = full preset, `0.5` = halfway blend).
   3. Click any preset (**Open Palm**, **Box / Card Hold**, **Pinch**, **Cylinder Grip**, **Closed Fist**, etc.).
-  4. Fine-tune any individual finger joint with **`R`** — anatomy limits prevent breaking or twisting!
+  4. Fine-tune any individual finger joint with **`R`** — finger joints are clamped to their range; wrist and elbow are checked by the safety gate on scripted calls, so still look at the pose from the side.
 - **Save Your Own Poses**: Sculpt a great grip → type a name in **Pose Name** → choose **Left** or **Right** → click **`+ Save`**. It is saved to the shared `_tools/fp_hand_studio/hand_poses_library.json` for all future games!
 
 ---

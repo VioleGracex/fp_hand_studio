@@ -442,7 +442,7 @@ for s in ("l", "r"):
 
     # Anatomical digit controls (CTRL_<Digit>_0k_{S}) + hidden UE-roll offsets (CTRL_<Digit>_Offset_0k_{S})
     # For fingers, derive curl hinge from knuckle line S_w (immune to pre-curled rest poses where yw || P_w).
-    thumb_pad_ref = (S_w * 0.85 + P_w * 0.52).normalized()
+    thumb_target = ebones[f"index_01_{s}"].head + P_w * hk.THUMB_TARGET_PALMAR_M   # same frame as HandModel
     X_curl_finger = S_w if s == "l" else -S_w
     for d in hk.ALL_DIGITS:
         prev_ctrl = hb
@@ -458,7 +458,11 @@ for s in ("l", "r"):
             c_tail = seg_tails[idx]
             yw = (c_tail - c_head).normalized()
             if d == "thumb":
-                zw = thumb_pad_ref - yw * thumb_pad_ref.dot(yw)
+                if idx == 1:   # CMC: same palm-based frame as HandModel
+                    zw = (S_w * hk.THUMB_CMC_REF_S + P_w * hk.THUMB_CMC_REF_P).normalized()
+                    zw = zw - yw * zw.dot(yw)
+                else:
+                    zw = hk.thumb_pad_dir(c_head + (c_tail - c_head) * 0.5, yw, thumb_target)
                 if zw.length < 1e-6:
                     zw = P_w - yw * P_w.dot(yw)
                 zw.normalize()

@@ -105,62 +105,62 @@
     {
       "id": "FPHS-12",
       "title": "Bridge + headless fallback safety",
-      "status": "doing",
+      "status": "done",
       "category": "Review fixes",
       "est_min": 30,
-      "took_min": 0,
+      "took_min": 30,
       "start": "00:45",
-      "notes": "Patched; Blender tests pending."
+      "notes": "Done. Timeout and refused-connection tests pass; idle, reset and junk clients leave the bridge running. Listener tested in background Blender only."
     },
     {
       "id": "FPHS-13",
       "title": "Honest grip contact check (palm, nail, one limits table)",
-      "status": "doing",
+      "status": "done",
       "category": "Review fixes",
       "est_min": 60,
-      "took_min": 0,
-      "start": "",
-      "notes": "Check, callers and sheet patched; tests pending."
+      "took_min": 40,
+      "start": "00:50",
+      "notes": "Done. 24 of 24 grip tests pass. Independent depth check agrees with the sheet (nearest hand vertex 11 mm outside). Only passing grip tested was a synthetic plate."
     },
     {
       "id": "FPHS-14",
       "title": "Remove matchbox hardcoding",
-      "status": "doing",
+      "status": "done",
       "category": "Review fixes",
       "est_min": 45,
-      "took_min": 0,
+      "took_min": 25,
       "start": "00:48",
-      "notes": ""
+      "notes": "Done. Prop bones auto-detected; builder run end to end. Preset solve/verify/thumbnail scripts compile-checked only."
     },
     {
       "id": "FPHS-15",
       "title": "Cut dead code, finish speed check and paint solve",
-      "status": "todo",
+      "status": "done",
       "category": "Review fixes",
       "est_min": 25,
-      "took_min": 0,
-      "start": "",
-      "notes": ""
+      "took_min": 15,
+      "start": "00:50",
+      "notes": "Done. Dead verifier and matchbox audits removed; speed check has a command; palm painting removed."
     },
     {
       "id": "FPHS-16",
       "title": "Rewrite fp-hand-posing and fp-video-report skills",
-      "status": "todo",
+      "status": "done",
       "category": "Review fixes",
       "est_min": 20,
-      "took_min": 0,
-      "start": "",
-      "notes": ""
+      "took_min": 15,
+      "start": "00:50",
+      "notes": "Done. Skills rewritten; their commands run once through heavy_lock."
     },
     {
       "id": "FPHS-17",
       "title": "Blender tests, docs, v2.0.5, reinstall addon",
-      "status": "todo",
+      "status": "done",
       "category": "Review fixes",
       "est_min": 45,
-      "took_min": 0,
-      "start": "",
-      "notes": ""
+      "took_min": 45,
+      "start": "00:50",
+      "notes": "Done. 14 headless tool calls OK, placement miss 0.00 mm, v2.0.5 installed. Live Blender window and panel buttons not tested."
     },
     {
       "id": "FPHS-18",

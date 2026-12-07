@@ -222,6 +222,7 @@ def verify_tactile_physics(
     target_prop_name=None,
     check_environment=True,
     extra_held=None,
+    extended_ok=None,
 ):
     """Check skin contact and clipping between one posed hand and the prop it holds.
 
@@ -267,7 +268,11 @@ def verify_tactile_physics(
             rig, mesh_obj, depsgraph, hand_c, target_prop_name, extra_held, check_environment
         )
         if check_environment:
-            opp_bvh = _build_opposite_hand_bvh(eval_mesh, W_hand, cls_other["side_vert_set"])
+            # the other HAND only (digits + palm): an arm sleeve is often a solidified open shell whose inner faces
+            # point inward, which flips the signed distance and reports a far upper arm as hundreds of mm "inside"
+            opp_set = {vi for d in hk.ALL_DIGITS for grp in (cls_other["volar"][d], cls_other["dorsal"][d]) for (vi, _a) in grp}
+            opp_set |= {vi for (vi, _a, _g) in cls_other["palm"]}
+            opp_bvh = _build_opposite_hand_bvh(eval_mesh, W_hand, opp_set or cls_other["side_vert_set"])
             if opp_bvh is not None:
                 env_objs.append((f"OppositeHand_{other_side.upper()}", opp_bvh, Matrix.Identity(4), Matrix.Identity(4), None, True))
 
@@ -412,6 +417,33 @@ def verify_tactile_physics(
         if not check_environment:
             failures.append("ENVIRONMENT NOT CHECKED: run with check_environment=true before calling this a pass")
 
+        # 3b. The held prop against the arms: this hand's forearm and upper arm, and the other arm.
+        #     The hands themselves may touch the prop; the rest of the arm may not pass through it.
+        m_other = hk.get_hand_model(rig, other_side)
+        arm_verts = [(vi, b) for (vi, b) in cls["limb_verts"] if b != m_hk.hand_bone]
+        arm_verts += [(vi, b) for (vi, b) in cls_other["limb_verts"] if b != m_other.hand_bone]
+        held_limb_hits, held_limb_clear_mm = {}, 999.0
+        for (vi, bname) in arm_verts:
+            pw = v_pos_w.get(vi)
+            if pw is None:
+                pw = W_hand @ eval_mesh.vertices[vi].co
+            for (oname, bvh, Wo, Woi, laabb, is_w) in held_objs:
+                sd_m, _p, _n = _query_bvh_signed(bvh, pw, Wo, Woi, laabb, is_w)
+                sd_mm = sd_m * 1000.0
+                held_limb_clear_mm = min(held_limb_clear_mm, sd_mm)
+                if -sd_mm > gl.HELD_LIMB_PEN_MAX_MM:
+                    k = (bname, oname)
+                    if k not in held_limb_hits or -sd_mm > held_limb_hits[k]["penetration_mm"]:
+                        held_limb_hits[k] = {"limb_bone": bname, "held_prop": oname,
+                                             "penetration_mm": round(-sd_mm, 2),
+                                             "hit_point_world": [round(c, 4) for c in pw]}
+                    if len(hud_clip) < 160:
+                        hud_clip.append([round(c, 4) for c in pw])
+        held_vs_limbs = sorted(held_limb_hits.values(), key=lambda x: -x["penetration_mm"])
+        for hl in held_vs_limbs[:5]:
+            failures.append(f"PROP THROUGH ARM: '{hl['held_prop']}' passes {hl['penetration_mm']:.1f} mm "
+                            f"into {hl['limb_bone']} (limit {gl.HELD_LIMB_PEN_MAX_MM} mm)")
+
         # 4. Could these contacts carry the prop?
         names = [c[0] for c in contacts]
         pair_dots = [float(contacts[i][1].dot(contacts[j][1]))
@@ -431,6 +463,18 @@ def verify_tactile_physics(
         else:
             upward = any(c[1].z >= gl.SUPPORT_Z for c in contacts)
             support_ok = len(contacts) >= 2 and (upward or opposing_dot <= gl.OPPOSE_DOT)
+            # a hold that passes on two digits while the others stay straight looks broken in game
+            # (FangsInFourFour baton: index and ring at 0.5 deg passed). Name deliberate ones in extended_ok.
+            touched = {n for n, _ in contacts}
+            curls = hk.get_hand_model(rig, side).capture_pose_from_rig()["fingers"]
+            for f in hk.FINGERS:
+                if f in touched or f in (extended_ok or ()):
+                    continue
+                c = curls.get(f, {})
+                tot = float(c.get("mcp", 0.0)) + float(c.get("pip", 0.0)) + float(c.get("dip", 0.0))
+                if tot < gl.HOLD_FINGER_CURL_MIN_DEG:
+                    failures.append(f"STRAIGHT FINGER: {f} curls {tot:.0f} deg and touches nothing "
+                                    f"(need >= {gl.HOLD_FINGER_CURL_MIN_DEG:.0f}, or list it in extended_ok)")
             if len(contacts) < 2:
                 failures.append(f"INSUFFICIENT CONTACTS: {names}, a hold needs 2 or more")
             elif not support_ok:
@@ -456,6 +500,8 @@ def verify_tactile_physics(
                      "max_pen_mm": round(palm_pen, 2), "verts_tested": len(cls["palm"])},
             "per_digit": per_digit,
             "environment_collisions": env_collisions,
+            "held_vs_limbs": {"hits": held_vs_limbs, "arm_verts_tested": len(arm_verts),
+                              "min_clearance_mm": round(held_limb_clear_mm, 1) if held_limb_clear_mm < 900 else None},
             "failures": failures,
             "hud_dots": {"touch": hud_touch, "clip": hud_clip},
         }
@@ -491,18 +537,9 @@ def squeeze_fingers_to_surface(rig, side, fingers=None, pinch_strength=0.55, tar
             continue
         cur = m.capture_pose_from_rig()["fingers"][f]
         sp, mcp, pip, dip = cur["spread"], cur["mcp"], cur["pip"], cur["dip"]
-        reached = False
-        for _step in range(18):
-            fd = check(False)["per_digit"][f]
-            deepest = max(fd["max_pen_mm"], fd["dorsal_clip_mm"])
-            if fd["touching"] and deepest <= deepest_mm:
-                reached = True
-                break
-            if deepest > deepest_mm:
-                mcp, pip, dip = max(0.0, mcp - 3.0), max(0.0, pip - 4.0), max(0.0, dip - 2.0)
-            else:
-                mcp, pip, dip = min(88.0, mcp + 3.5), min(98.0, pip + 4.5), min(75.0, dip + 2.5)
-            quats = m.finger_quats_anat(f, sp, mcp, pip, dip, spread_ref="closed")
+
+        def pose(c):
+            quats = m.finger_quats_anat(f, sp, c[0], c[1], c[2], spread_ref="closed")
             for idx, dname in enumerate(m.chain[f], start=1):
                 bname, is_ctrl = hk.resolve_digit_bone(rig, scheme, f, idx, side)
                 if bname:
@@ -510,6 +547,55 @@ def squeeze_fingers_to_surface(rig, side, fingers=None, pinch_strength=0.55, tar
                     q = quats[idx - 1] if is_ctrl else m.anat_to_deform_quat(dname, quats[idx - 1])
                     hk.set_bone_quat(pb, q, keyframe=keyframe)
             bpy.context.view_layer.update()
+
+        def state(c):
+            pose(c)
+            fd = check(False)["per_digit"][f]
+            return fd["touching"], max(fd["max_pen_mm"], fd["dorsal_clip_mm"])
+
+        # Curl along one path (MCP:PIP:DIP = 3.5:4.5:2.5) and bisect between the last pose that was clear and the
+        # first that sank too deep. Fixed steps used to jump straight over the 0..PEN_MAX window, bounce for 18 steps
+        # and leave the last, unchecked pose (FangsInFourFour baton: 3.3 mm into the handle).
+        lim = (88.0, 98.0, 75.0)
+        rate = (3.5, 4.5, 2.5)
+        def at(t):
+            return tuple(hk.clamp(v + r * t, 0.0, mx) for v, r, mx in zip((mcp, pip, dip), rate, lim))
+        reached, best = False, None
+        touching, deepest = state(at(0.0))
+        if touching and deepest <= deepest_mm:
+            reached, best = True, at(0.0)
+        else:
+            lo, hi = (0.0, None) if deepest <= deepest_mm else (None, 0.0)
+            t = 0.0
+            for _step in range(24):                       # walk out to find the bracket
+                if lo is not None and hi is not None:
+                    break
+                t = t + 1.0 if hi is None else t - 1.0
+                touching, deepest = state(at(t))
+                if touching and deepest <= deepest_mm:
+                    reached, best = True, at(t)
+                    break
+                if deepest > deepest_mm:
+                    hi = t
+                else:
+                    lo = t
+                if at(t) in (at(t - 1.0), at(t + 1.0)) and hi is None:
+                    break                                 # every joint at its limit, still clear: nothing to touch
+            if not reached and lo is not None and hi is not None:
+                for _step in range(10):                   # bisect: keep the clear side
+                    mid = 0.5 * (lo + hi)
+                    touching, deepest = state(at(mid))
+                    if touching and deepest <= deepest_mm:
+                        reached, best = True, at(mid)
+                        break
+                    if deepest > deepest_mm:
+                        hi = mid
+                    else:
+                        lo = mid
+            if best is None:
+                best = at(lo) if lo is not None else at(0.0)  # never leave a pose that sank too deep
+        pose(best)
+        mcp, pip, dip = best
         results[f] = {"mcp": round(mcp, 1), "pip": round(pip, 1), "dip": round(dip, 1), "reached_contact": reached}
 
     skipped = [f for f in requested if f not in hk.FINGERS]

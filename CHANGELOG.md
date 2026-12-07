@@ -1,12 +1,39 @@
 # FP Hand Studio — Changelog
 
 > **Versioning Rule (`MAJOR.MINOR.PATCH`):**
-> - Every update to `_tools/fp_hand_studio/` or `_tools/fp_hand_audit_sheet.py` increments by `+0.0.1`.
+> - Every update to `_tools/fp_hand_studio/` (including `fp_hand_audit_sheet.py`) increments by `+0.0.1`.
 > - `PATCH` and `MINOR` are strictly single-digit (`0..9` — never `0.0.10`): `x.y.9 → x.(y+1).0`, `x.9.9 → (x+1).0.0`.
 > - `MAJOR` is unbounded (`9.9.9 → 10.0.0`, `10.0.1`, ...).
 > - Always keep `bl_info["version"]` in `blender_addon/fp_hand_studio/__init__.py` synchronized with the top entry here.
 
 ---
+
+## [2.1.2] — 2026-12-08
+- **check_hand_collisions agrees with the gate:** it still tested props by their bounding box, so a baton grip that `check_grip_contact` and the safety gate both passed was reported as "Index hit SM_Baton 5.3 mm" (a box corner). It now uses `_hand_overlap` (box broad phase, real-mesh refine), like the gate.
+
+## [2.1.1] — 2026-12-08
+- **CMC frame restored:** 2.1.0 also gave the thumb's base joint (thumb_01, CMC) the measured pad frame. From the wrist the index knuckle lies almost along that bone, so the frame came out noisy: palmar abduction swung the thumb into the middle finger (abd 30 -> 13 mm into Middle) and every baton grip's parked thumb sank into the handle. CMC now uses the palm frame S*0.92+P*0.38 (`THUMB_CMC_REF_S/P`, same in `fp_rig_builder`); MCP and IP keep the measured pad frame. Rebuild the edit file.
+
+## [2.1.0] — 2026-12-08
+- **Thumb hinge measured, not assumed:** both `HandModel` and `fp_rig_builder` built the thumb's pad direction from a fixed mix of the across-palm and palm-normal directions, and the two used different numbers (S*0.92+P*0.38 vs S*0.85+P*0.52). On the SedanCharge glove rig, MCP/IP flexion swung the tip *away* from the index (70 -> 125 mm), the MCP/IP controls' 0..55 deg limit blocked the closing direction (the person was stuck at -0.5 deg), and opposition swung the thumb behind the hand. The new shared `hand_kinematics.thumb_pad_dir` aims the pad at a point 25 mm in front of the index knuckle. Verified on the real control: flexion now closes the tip toward the index (79 -> 43 mm) and into the palm (109 -> 51 mm). Rebuild the edit file (`fp_rig_builder.py`) to get the new control rolls.
+- **Snap Thumb to Pinch passes the gate on thick hands:** the solver placed the pads `gap_mm` apart using pad thickness and ignored the target finger in its collision cost, while the gate tests the fatter capsules. Every snap on a glove landed 4.5-4.7 mm deep and was REFUSED. The target gap now opens until the distal capsules only kiss (0.3 mm), and the target finger counts in the solver's collision cost. Verified: the snap now passes the gate, collision-free.
+- Not solved: on the fused-finger glove the snap still stops 8.8 mm short of the index pad (thick capsules).
+
+## [2.0.9] — 2026-12-07
+- **Gate tests the real prop, not its box:** `_pose_safety_state` (and the live Collision Guard after a box hit) measured finger capsules against the prop's bounding box, so a finger wrapped correctly round a round or tapered handle hit a box corner and was REFUSED. Seen on the FangsInFourFour baton: 3.1 mm by box, 0.61 mm by mesh. The new `_digit_vs_prop_mesh` takes a signed BVH distance to the prop's triangles, and the box stays only as the live guard's broad phase.
+- **Squeeze lands on contact:** `squeeze_fingers_to_surface` used fixed steps that jumped over the 0..PEN_MAX window, bounced for 18 steps and left the last pose unchecked (3.3 mm deep). It now walks to a bracket, bisects to contact, and never leaves a pose that sank too deep.
+- **Straight fingers fail a hold:** in a `hold`, a finger that touches nothing and curls under `HOLD_FINGER_CURL_MIN_DEG` (45) fails with STRAIGHT FINGER. Name deliberate ones in the new `extended_ok` argument of `check_grip_contact`.
+- Server version synced (it still read 2.0.7).
+- **Live version guard:** an old 2.0.5 copy in Blender's user addons loaded first and answered the live bridge, so live sessions ran with no safety gate (a thumb-into-middle preset at 4.6 mm went through unrefused). `ping` now reports `addon_version` and `addon_file`, and the server refuses every live command when the live addon's version is not its own: run `install_addon.py`, then restart Blender.
+
+## [2.0.8] — 2026-12-07
+- **Opposite-hand obstacle is the hand only:** `check_grip_contact` built its `OppositeHand_*` obstacle from every vertex of the other side, sleeves included. A solidified sleeve (open shell, inward inner faces) flipped the signed distance and failed every grip with an upper arm hundreds of mm "inside" the other hand (FangsInFourFour steward, 518 mm). It now uses the other hand's digit and palm vertices.
+
+## [2.0.7] — 2026-11-30
+- **Held prop vs your own arms:** `check_grip_contact` now tests every held prop against both forearms, twist bones and upper arms (every 2nd skin vertex, signed BVH distance). A prop more than `HELD_LIMB_PEN_MAX_MM` (0.5 mm, `grip_limits.py`) inside an arm fails with `PROP THROUGH ARM`. Hands may touch the prop; arms may not pass through it. The result has a `held_vs_limbs` block.
+- **Wrist and elbow limits in the safety gate:** `hand_kinematics.measure_arm_violations` reads the live pose against rest (sign-safe, swing/twist about the bone axis): wrist bend 70 / roll 35, elbow bend 145 / twist 20, forearm roll 60 total (`_reference/JOINT_LIMITS.md`). The gate refuses a new arm or finger limit break, or an existing one made more than 1 degree worse; improving a bad joint is allowed.
+- **Roll pops:** `motion_guard.audit_motion_speed` fails any wrist or forearm twist change over 45 degrees between two frames (`roll_jump_deg`), in fast windows too.
+- **Fixes:** server version matches the addon; `bake_export_ue5` is a mutating command (refused while another file is open, like the others); stale paths in this file; the workflow no longer claims limits stop every break.
 
 ## [2.0.6] — 2026-11-29
 - **Safety gate on every scripted change:** the live Collision Guard only ran from the open window (Pose mode, active bone), so MCP and headless calls skipped it and a finger-into-palm pose was saved unseen. `dispatch_mcp_command` now checks every pose-changing command (`apply_hand_preset`, `apply_finger_preset`, `set_wrist_sliders`, `move_wrist`, `snap_thumb_pinch`, `set_hand_transform`, `set_prop_transform`, `set_finger_angles`, `squeeze_to_contact`, `solve_painted_grip`) for finger-finger/palm overlap, hand-into-prop depth and new joint-limit breaks. If the command makes any of them worse past `grip_limits.py`, the pose and keys are rolled back and the call fails with `REFUSED` and the reason. A successful call returns a `safety_gate` summary.
@@ -24,31 +51,31 @@
 - **Added Inner Volar Pad Orientation Gate (`dot(N_pad, N_prop) <= -0.70`)** in `_tools/fp_hand_studio/tactile_physics.py`:
   - Classifies each digit's distal inner fingerprint patch (`distal_volar`) and computes its world-space mean outward pad normal `N_pad`.
   - Fails `verify_grip_physics` with `PAD ORIENTATION FAIL` whenever a touching digit presses with its side edge or fingernail (`dot(N_pad, N_prop) > -0.70`) instead of its soft inner pad.
-- **Added Volar Pad Visual Highlight & Pad-Align Readout** in `_tools/fp_hand_audit_sheet.py`:
+- **Added Volar Pad Visual Highlight & Pad-Align Readout** in `_tools/fp_hand_studio/fp_hand_audit_sheet.py`:
   - Brightens each digit's distal inner volar pad patch in `--xray` mode and reports `Pad align: PASS/FAIL` in `audit_stats.json` and the contact sheet header.
-- **Updated `.agents/skills/fp-hand-posing/SKILL.md`** with the mandatory inner-pad alignment rule.
-- **Files Changed:** `_tools/fp_hand_studio/tactile_physics.py`, `_tools/fp_hand_audit_sheet.py`, `_tools/fp_hand_studio/blender_addon/fp_hand_studio/__init__.py`, `_tools/fp_hand_studio/CHANGELOG.md`, `.agents/skills/fp-hand-posing/SKILL.md`.
+- **Updated `.claude/skills/fp-hand-posing/SKILL.md`** with the mandatory inner-pad alignment rule.
+- **Files Changed:** `_tools/fp_hand_studio/tactile_physics.py`, `_tools/fp_hand_studio/fp_hand_audit_sheet.py`, `_tools/fp_hand_studio/blender_addon/fp_hand_studio/__init__.py`, `_tools/fp_hand_studio/CHANGELOG.md`, `.claude/skills/fp-hand-posing/SKILL.md`.
 
 ## [2.0.3] — 2026-11-28
-- **Upgraded `--xray` Audit Mode to Exact Closed-OBB Penetration + Dual X-Ray** in `_tools/fp_hand_audit_sheet.py`:
+- **Upgraded `--xray` Audit Mode to Exact Closed-OBB Penetration + Dual X-Ray** in `_tools/fp_hand_studio/fp_hand_audit_sheet.py`:
   - Replaced open-shell raycast parity with exact local-OBB signed distance (`_obb_signed_dist_mm`), eliminating false positives on open-ended sleeves (`SM_MatchboxSleeve`).
   - Made the hand mesh semi-translucent (`72%` opacity) in `--xray` mode so any prop corner buried inside the Grey palm or thumb web is immediately visible from all 6 sides.
   - Added separate **Palm clip** vs **Finger clip** vertex counts & max depths in the header bar plus an automatic **`CLIP FAIL`** (red) / **`CLEAN`** (green) badge.
-- **Files Changed:** `_tools/fp_hand_audit_sheet.py`, `_tools/fp_hand_studio/blender_addon/fp_hand_studio/__init__.py`, `_tools/fp_hand_studio/CHANGELOG.md`.
+- **Files Changed:** `_tools/fp_hand_studio/fp_hand_audit_sheet.py`, `_tools/fp_hand_studio/blender_addon/fp_hand_studio/__init__.py`, `_tools/fp_hand_studio/CHANGELOG.md`.
 
 ## [2.0.2] — 2026-11-28
-- **Added `--xray` Ghost Prop + Glowing Vertex Dot Audit Mode** in `_tools/fp_hand_audit_sheet.py`:
+- **Added `--xray` Ghost Prop + Glowing Vertex Dot Audit Mode** in `_tools/fp_hand_studio/fp_hand_audit_sheet.py`:
   - Renders props as 12% transparent ghost surfaces with bright emissive outline edges so penetrating and contacting vertices are visible straight through the prop from every angle.
   - Spawns merged emissive dot clouds at exact evaluated world-space vertex positions: **Neon Red** (`(1.0, 0.02, 0.25)`) for penetrating vertices inside the prop BVH, and **Neon Green** (`(0.08, 1.0, 0.28)`) for valid surface contact vertices (`<= 1.5 mm`).
-- **Files Changed:** `_tools/fp_hand_audit_sheet.py`, `_tools/fp_hand_studio/blender_addon/fp_hand_studio/__init__.py`, `_tools/fp_hand_studio/CHANGELOG.md`.
+- **Files Changed:** `_tools/fp_hand_studio/fp_hand_audit_sheet.py`, `_tools/fp_hand_studio/blender_addon/fp_hand_studio/__init__.py`, `_tools/fp_hand_studio/CHANGELOG.md`.
 
 ## [2.0.1] — 2026-11-28
-- **Added `--wireframe` / BVH Vertex-Intersection Audit Mode** in `_tools/fp_hand_audit_sheet.py`:
+- **Added `--wireframe` / BVH Vertex-Intersection Audit Mode** in `_tools/fp_hand_studio/fp_hand_audit_sheet.py`:
   - Renders non-destructive `ShaderNodeWireframe` edge overlays on both hand meshes and color-coded props across all 6 close-up views + FP view.
   - Evaluates the target prop's world-space deformed `BVHTree` against every target-side hand vertex, painting penetrating vertices (`inside == True`) in neon magenta-red `(1.0, 0.0, 0.35)` and reporting `Inside verts`, `Max pen (mm)`, and `Contact verts (<=1.5mm)` directly in the contact sheet header.
-- **Added Color-Coded 6-Side Audit System** (`_tools/fp_hand_audit_sheet.py`):
+- **Added Color-Coded 6-Side Audit System** (`_tools/fp_hand_studio/fp_hand_audit_sheet.py`):
   - Paints all 5 digits by bone vertex weight (Thumb=Red, Index=Yellow, Middle=Green, Ring=Blue, Pinky=Purple, Palm=Grey) with proximal-to-tip brightness gradient, paints props in high-contrast Cyan/Orange/Hot Pink, and masks out the opposite hand during close-up shots to eliminate near-clip camera artifacts.
-- **Files Changed:** `_tools/fp_hand_audit_sheet.py`, `_tools/fp_hand_studio/blender_addon/fp_hand_studio/__init__.py`, `_tools/fp_hand_studio/CHANGELOG.md`.
+- **Files Changed:** `_tools/fp_hand_studio/fp_hand_audit_sheet.py`, `_tools/fp_hand_studio/blender_addon/fp_hand_studio/__init__.py`, `_tools/fp_hand_studio/CHANGELOG.md`.
 
 ## [2.0.0] — Baseline
 - Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard, clamped wrist sliders, tactile physics verification, grip painter, and 1-click UE5 FBX bake & export.

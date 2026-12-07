@@ -1,7 +1,7 @@
 """Biomechanical Speed Lock, Euler-Unwrap & Quaternion-Continuity Guard for FP Hand Studio.
 
-Prevents frantic wrist movement, 360-degree Euler wrap-around spins, and impossible
-joint velocities across all frames (keyframes + in-betweens).
+Prevents frantic wrist movement, 360-degree Euler wrap-around spins, impossible
+joint velocities and wrist/forearm roll pops (> 45 degrees in one frame) across all frames.
 
 Speed check from system Python (headless, never saves the .blend; exit code 2 on FAIL):
     python motion_guard.py --blend <edit.blend> --start 1 --end 90 [--fps 30] [--fast 20-34] [--json out.json]
@@ -98,6 +98,29 @@ def unwrap_action_eulers(act, smooth=True):
     return {"euler_wraps_fixed": euler_fixed, "quat_flips_fixed": quat_fixed}
 
 
+ROLL_JUMP_MAX_DEG = 45.0   # _reference/JOINT_LIMITS.md: no twist jump over 45 degrees between frames
+
+
+def _twist_y_deg(q):
+    """Twist of q around the bone's own Y axis, in degrees (-180..180)."""
+    if q.w < 0.0:
+        q = -q
+    return math.degrees(2.0 * math.atan2(q.y, q.w)) if (q.w * q.w + q.y * q.y) > 1e-12 else 0.0
+
+
+def _roll_bones(rig, wrist_bones):
+    """Wrist bones plus their forearm bones (first non-twist parent), checked for roll pops."""
+    out = []
+    for bn in wrist_bones:
+        out.append(bn)
+        pb = rig.pose.bones[bn].parent
+        while pb is not None and "twist" in pb.name.lower():
+            pb = pb.parent
+        if pb is not None and pb.parent is not None and pb.name not in out:
+            out.append(pb.name)
+    return out
+
+
 def _in_windows(frame, windows):
     if not windows:
         return False
@@ -137,6 +160,9 @@ def audit_motion_speed(
     prev_pos = {}
     prev_rot = {}
     prev_frot = {}
+    prev_roll = {}
+    roll_bones = _roll_bones(rig, wrist_bones)
+    max_roll = 0.0
     violations = []
     max_lin = 0.0
     max_ang = 0.0
@@ -173,6 +199,21 @@ def audit_motion_speed(
             prev_pos[bn] = pos
             prev_rot[bn] = rot
 
+        for bn in roll_bones:   # roll pop: twist about the bone's own axis, relative to its parent
+            pb = rig.pose.bones[bn]
+            rel = pb.parent.matrix.inverted() @ pb.matrix
+            rest = pb.parent.bone.matrix_local.inverted() @ pb.bone.matrix_local
+            tw = _twist_y_deg(rest.to_quaternion().inverted() @ rel.to_quaternion())
+            if bn in prev_roll:
+                jump = abs((tw - prev_roll[bn] + 180.0) % 360.0 - 180.0)
+                max_roll = max(max_roll, jump)
+                if jump > ROLL_JUMP_MAX_DEG:   # a pop is never allowed, fast window or not
+                    violations.append({
+                        "frame": fr, "bone": bn, "metric": "roll_jump_deg",
+                        "value": round(jump, 1), "cap": ROLL_JUMP_MAX_DEG, "fast": is_fast,
+                    })
+            prev_roll[bn] = tw
+
         for bn in finger_bones:
             pb = rig.pose.bones[bn]
             rel_m = pb.parent.matrix.inverted() @ pb.matrix if pb.parent else pb.matrix
@@ -197,6 +238,8 @@ def audit_motion_speed(
         "max_linear_m_s": round(max_lin, 3),
         "max_angular_deg_s": round(max_ang, 1),
         "max_finger_deg_s": round(max_fng, 1),
+        "roll_bones_checked": len(roll_bones),
+        "max_roll_jump_deg": round(max_roll, 1),
         "violations": violations,
     }
 
@@ -239,7 +282,8 @@ def _cli(argv):
     print(f"SPEED checked {res['frames_checked']} frames, {res['wrist_bones_checked']} wrists, "
           f"{res['finger_bones_checked']} finger joints")
     print(f"SPEED max wrist {res['max_linear_m_s']} m/s, {res['max_angular_deg_s']} deg/s, "
-          f"finger {res['max_finger_deg_s']} deg/s")
+          f"finger {res['max_finger_deg_s']} deg/s, roll jump {res['max_roll_jump_deg']} deg/frame "
+          f"({res['roll_bones_checked']} wrist/forearm bones, cap {ROLL_JUMP_MAX_DEG})")
     for v in res["violations"][:12]:
         print(f"SPEED over: frame {v['frame']} {v['bone']} {v['metric']} {v['value']} (cap {v['cap']})")
     print(f"SPEED_RESULT: {'PASS' if res['passed'] else 'FAIL'} ({len(res['violations'])} over the caps)")

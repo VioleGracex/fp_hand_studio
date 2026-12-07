@@ -1,7 +1,7 @@
 bl_info = {
     "name": "FP Hand Studio",
     "author": "Ouiki / Parsewave Pipeline",
-    "version": (2, 0, 6),
+    "version": (2, 1, 2),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar (N) > FP Hand Studio",
     "description": "Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard (blocks overlap & guides which finger to move), clamped wrist sliders, Unity gizmos, and 1-click UE5 FBX bake & export.",
@@ -392,6 +392,59 @@ def _collect_prop_obbs(rig, side):
     return props_out
 
 
+PROP_SOFT_PRESS_M = 0.0012  # same soft-press allowance the box test uses
+
+
+def _digit_vs_prop_mesh(fk, prop_names, moving_digit=None):
+    """Finger capsules against the props' real triangles (signed BVH distance), not their bounding boxes.
+
+    The box test is only a broad phase: round, tapered or pear-shaped props (handles, bottles, batons) sit well
+    inside their box, so a finger wrapped correctly round the real surface 'hits' a box corner. Returns
+    (worst_overlap_m, hit_or_None) with the same hit dict as HandModel.check_collisions."""
+    from mathutils.bvhtree import BVHTree
+    dg = bpy.context.evaluated_depsgraph_get()
+    worst, best = 0.0, None
+    for name in prop_names:
+        obj = bpy.data.objects.get(name)
+        if obj is None or obj.type != "MESH":
+            continue
+        bvh = BVHTree.FromObject(obj, dg)
+        W = obj.matrix_world
+        Wi = W.inverted()
+        N3 = W.to_3x3().inverted().transposed()
+        for d in hk.ALL_DIGITS:
+            if moving_digit and moving_digit != d:
+                continue
+            for a0, a1, ra, _ in fk["segments"][d]:
+                for i in range(7):
+                    p = a0.lerp(a1, i / 6.0)
+                    loc, nrm, _idx, _dist = bvh.find_nearest(Wi @ p)
+                    if loc is None:
+                        continue
+                    lw = W @ loc
+                    diff = p - lw
+                    sd = diff.length if diff.dot((N3 @ nrm).normalized()) >= 0.0 else -diff.length
+                    ov = (ra - PROP_SOFT_PRESS_M) - sd
+                    if ov > worst:
+                        worst = ov
+                        best = {"moving": d, "blocker": name, "overlap_mm": round(ov * 1000.0, 2), "point": lw.copy(),
+                                "hint": f"BLOCKED: {d.capitalize()} hit {name} — move {name} or uncurl {d.capitalize()}"}
+    return worst, best
+
+
+def _hand_overlap(m, fk, prop_obbs, moving_digit=None, margin=0.0003):
+    """Worst overlap of one hand: digit-digit / palm capsules, and props tested on their real mesh.
+
+    Boxes stay as the cheap broad phase: only a prop whose box is touched gets the mesh test."""
+    ov, hit = m.check_collisions(fk, moving_digit=moving_digit, prop_obbs=prop_obbs, margin=margin)
+    names = {n for n, _ in (prop_obbs or [])}
+    if not hit or hit["blocker"] not in names:
+        return ov, hit
+    self_ov, self_hit = m.check_collisions(fk, moving_digit=moving_digit, prop_obbs=[], margin=margin)
+    mesh_ov, mesh_hit = _digit_vs_prop_mesh(fk, sorted(names), moving_digit)
+    return (mesh_ov, mesh_hit) if mesh_ov > self_ov else (self_ov, self_hit)
+
+
 def _blocker_to_bone_name(rig, scheme, side, blocker_label):
     for obj in prop_meshes_on_bones(rig):
         if obj.name.lower() == blocker_label.lower():
@@ -421,7 +474,7 @@ def run_collision_guard_step(rig, active_pb, mode="BLOCK", include_props=True):
     prop_obbs = _collect_prop_obbs(rig, side) if include_props else []
 
     fk_now, _ = m.fk_from_live_rig(use_world=True)
-    ov_now, hit_now = m.check_collisions(fk_now, moving_digit=moving_digit, prop_obbs=prop_obbs, margin=0.0003)
+    ov_now, hit_now = _hand_overlap(m, fk_now, prop_obbs, moving_digit=moving_digit)
     key = (rig.name, active_pb.name)
     cur_q = hk.get_bone_quat(active_pb)
 
@@ -457,7 +510,7 @@ def run_collision_guard_step(rig, active_pb, mode="BLOCK", include_props=True):
                 q_try = q_a.slerp(q_b, mid).normalized()
                 hk.set_bone_quat(active_pb, q_try, keyframe=False)
                 fk_try, _ = m.fk_from_live_rig(use_world=True)
-                ov_try, _ = m.check_collisions(fk_try, moving_digit=moving_digit, prop_obbs=prop_obbs, margin=0.0003)
+                ov_try, _ = _hand_overlap(m, fk_try, prop_obbs, moving_digit=moving_digit)
                 if ov_try <= 0.0003:
                     lo = mid
                     best_q = q_try
@@ -931,10 +984,15 @@ class FPHS_OT_SnapThumbPinch(bpy.types.Operator):
                 i_n = (fk_live["pad_n"][tgt_f] * w_p + iy * w_y).normalized()
                 frac = 0.82 if gap_m < 0.0015 else 0.74
                 i_p = ih + iy * (m.tip_len[tgt_f] * frac) + i_n * (m.pad_r[tgt_f] * 0.94)
-                tgt_p = i_p + i_n * gap_m
+                # The gate tests finger capsules, which are fatter than the pads on thick hands (gloves): pads at
+                # gap_m left the capsules 4.7 mm inside each other and every snap was REFUSED (FangsInFourFour glove,
+                # 8 Dec). Open the pad gap until the two distal capsules only kiss (0.3 mm, under the gate's 0.5 mm).
+                t_r = fk_live["segments"]["thumb"][2][2]
+                caps_gap = (ir + t_r) - (m.pad_r[tgt_f] * 0.94 + m.pad_r["thumb"]) - 0.0003
+                tgt_p = i_p + i_n * max(gap_m, caps_gap)
 
                 hand_m = rig.pose.bones[m.hand_bone].matrix.copy()
-                tp, met = m.solve_thumb_to_target(tgt_p, -i_n, anat_q, hand_matrix=hand_m, ignore_digits=(tgt_f,), iters=45)
+                tp, met = m.solve_thumb_to_target(tgt_p, -i_n, anat_q, hand_matrix=hand_m, ignore_digits=(), iters=45)  # target finger counted too: the thumb used to pass through its middle section
                 t_quats = m.thumb_quats_anat(tp["palmar_abd"], tp["opp_adduct"], tp["pronation_roll"], tp["mcp"], tp["ip"])
                 _apply_anat_to_single_digit(rig, m, scheme, s, "thumb", t_quats, keyframe=auto_k)
                 msgs.append(f"{s.upper()}:{met['gap_mm']:.1f}mm")
@@ -2138,17 +2196,30 @@ def _pose_safety_state(rig):
         prop_obbs = _collect_prop_obbs(rig, s)
         prop_ov, prop_hit = (0.0, None)
         if prop_obbs:
-            all_ov, all_hit = m.check_collisions(fk_w, prop_obbs=prop_obbs, margin=0.0003)
-            if all_hit and all_hit["blocker"] in {n for n, _ in prop_obbs}:
-                prop_ov, prop_hit = all_ov, all_hit
+            # the depth that counts is against the prop's real triangles, never its bounding box
+            prop_ov, prop_hit = _digit_vs_prop_mesh(fk_w, sorted(n for n, _ in prop_obbs))
         out[s] = {
             "self_mm": self_ov * 1000.0,
             "self_hint": self_hit["hint"] if self_hit else None,
             "prop_mm": prop_ov * 1000.0,
             "prop_hint": prop_hit["hint"] if prop_hit else None,
-            "rom": set(m.measure_rom_violations()),
+            "rom": set(m.measure_rom_violations()) | set(hk.measure_arm_violations(rig, s, m.hand_bone)),
         }
     out["_limits"] = (gl.ENV_PEN_MAX_MM, gl.PEN_MAX_MM)
+    return out
+
+
+def _rom_by_label(viols):
+    """'index_l MCP 95.3' -> {'index_l MCP': 95.3}; strings without a trailing number keep None.
+
+    Keyed by joint, so a joint already over its limit may still be improved, but not pushed further."""
+    out = {}
+    for v in viols:
+        head, _, tail = v.rpartition(" ")
+        try:
+            out[head] = float(tail)
+        except ValueError:
+            out[v] = None
     return out
 
 
@@ -2164,8 +2235,12 @@ def _pose_safety_faults(before, after):
             faults.append(f"{s.upper()} hand: {a['self_hint']} ({a['self_mm']:.1f} mm, was {b['self_mm']:.1f})")
         if a["prop_mm"] > prop_max and a["prop_mm"] > b["prop_mm"] + GATE_WORSEN_MM:
             faults.append(f"{s.upper()} hand into prop: {a['prop_hint']} ({a['prop_mm']:.1f} mm, limit {prop_max})")
-        for v in sorted(a["rom"] - b["rom"]):
-            faults.append(f"{s.upper()} joint limit: {v}")
+        for label, val in sorted(_rom_by_label(a["rom"]).items()):
+            prev = _rom_by_label(b["rom"]).get(label, "absent")
+            if prev == "absent":
+                faults.append(f"{s.upper()} joint limit: {label} {val if val is not None else ''}".rstrip())
+            elif val is not None and prev is not None and abs(val) > abs(prev) + 1.0:
+                faults.append(f"{s.upper()} joint limit worse: {label} {prev:.1f} -> {val:.1f}")
     return faults
 
 
@@ -2271,6 +2346,8 @@ def _dispatch_mcp_command_raw(cmd, args=None):
             "active_clip": act,
             "frame": scene.frame_current,
             "presets_count": len(lib),
+            "addon_version": ".".join(str(v) for v in bl_info["version"]),
+            "addon_file": os.path.abspath(__file__),
         }
 
     if cmd == "list_hand_presets":
@@ -2384,7 +2461,7 @@ def _dispatch_mcp_command_raw(cmd, args=None):
         m = hk.get_hand_model(rig, side)
         fk_w, _ = m.fk_from_live_rig(use_world=True)
         prop_obbs = _collect_prop_obbs(rig, side) if include_props else []
-        ov, hit = m.check_collisions(fk_w, prop_obbs=prop_obbs, margin=0.0003)
+        ov, hit = _hand_overlap(m, fk_w, prop_obbs, margin=0.0003)   # same mesh test as the safety gate (2.1.2)
         rom = m.measure_rom_violations()
         return {
             "side": side,
@@ -2832,6 +2909,7 @@ def _dispatch_mcp_command_raw(cmd, args=None):
             check_environment=check_env,
             target_prop_name=target_prop,
             extra_held=args.get("extra_held"),
+            extended_ok=args.get("extended_ok"),
         )
         _TACTILE_DOTS = res.pop("hud_dots", {"touch": [], "clip": []})
         res["frame"] = scene.frame_current
