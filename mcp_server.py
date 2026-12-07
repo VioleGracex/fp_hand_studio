@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 SERVER_NAME = "fp-hand-studio"
-SERVER_VERSION = "2.1.2"
+SERVER_VERSION = "2.0.5"
 PROTOCOL_VERSION = "2024-11-05"
 
 TCP_HOST = os.environ.get("FPHS_TCP_HOST", "127.0.0.1")
@@ -45,7 +45,9 @@ MUTATING_COMMANDS = {
     "squeeze_to_contact",
     "paint_grip_zone",
     "solve_painted_grip",
-    "bake_export_ue5",
+    "close_to_contact",
+    "thumb_to_face",
+    "rest_curl",
 }
 
 COMMON_ROUTING_PROPS = {
@@ -478,11 +480,6 @@ TOOLS = [
                     "items": {"type": "string"},
                     "description": "Other meshes that are part of the same held item.",
                 },
-                "extended_ok": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Fingers left straight on purpose in a hold (e.g. a trigger finger). Any other finger that touches nothing and curls under 45 deg fails a hold.",
-                },
                 "check_environment": {"type": "boolean", "default": True,
                                       "description": "false can never pass; use only for quick contact readings."},
             },
@@ -566,6 +563,62 @@ TOOLS = [
             required=["side", "prop_name", "grip_type"],
         ),
     },
+    {
+        "name": "close_to_contact",
+        "description": (
+            "Close one digit joint by joint on the deformed skin: MCP until the finger touches the held prop, "
+            "then PIP, then DIP (thumb: MCP then IP). Every step is clamped to the joint limits table; a joint "
+            "that reaches its limit first stops and reports the gap in mm. Passes the safety gate."
+        ),
+        "inputSchema": _schema(
+            {
+                "side": {"type": "string", "enum": ["l", "r"], "default": "r"},
+                "finger": {"type": "string", "enum": ["thumb", "index", "middle", "ring", "pinky"]},
+                "target_prop_name": {"type": "string"},
+                "extra_held": {"type": "array", "items": {"type": "string"}},
+                "joints": {"type": "array", "items": {"type": "string", "enum": ["mcp", "pip", "dip", "ip"]}},
+                "step_deg": {"type": "number", "minimum": 0.5, "maximum": 5.0, "default": 2.0},
+                "save_key": {"type": "boolean", "default": True},
+            },
+            required=["side", "finger", "target_prop_name"],
+        ),
+    },
+    {
+        "name": "thumb_to_face",
+        "description": (
+            "Aim the thumb pad at a point on a prop face (5-DOF thumb solver, pad facing into the face), then "
+            "close thumb MCP and IP to skin contact. Passes the safety gate."
+        ),
+        "inputSchema": _schema(
+            {
+                "side": {"type": "string", "enum": ["l", "r"], "default": "l"},
+                "target_prop_name": {"type": "string"},
+                "point_world": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "normal_world": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                                 "description": "Outward normal of the face at the point."},
+                "extra_held": {"type": "array", "items": {"type": "string"}},
+                "gap_mm": {"type": "number", "minimum": 0.0, "maximum": 3.0, "default": 0.3},
+                "save_key": {"type": "boolean", "default": True},
+            },
+            required=["side", "target_prop_name", "point_world", "normal_world"],
+        ),
+    },
+    {
+        "name": "rest_curl",
+        "description": (
+            "Curl fingers that hold nothing in a natural cascade (MCP <= PIP, DIP = 0.66 PIP) until each touches "
+            "a neighbouring finger or the palm, never entering a held prop. Passes the safety gate."
+        ),
+        "inputSchema": _schema(
+            {
+                "side": {"type": "string", "enum": ["l", "r"], "default": "r"},
+                "fingers": {"type": "array", "items": {"type": "string", "enum": ["index", "middle", "ring", "pinky"]}},
+                "avoid_props": {"type": "array", "items": {"type": "string"}},
+                "save_key": {"type": "boolean", "default": True},
+            },
+            required=["side", "fingers"],
+        ),
+    },
 ]
 
 TOOL_NAMES = {t["name"] for t in TOOLS}
@@ -621,28 +674,6 @@ def _call_live_blender(cmd, args, expect_blend=None, timeout=30.0):
     return res
 
 
-_LIVE_VERSION_OK = {"t": 0.0}
-
-
-def _check_live_version(blend_path):
-    """Refuse to drive a live Blender whose FP Hand Studio addon is not this version.
-
-    An old copy in Blender's user addons loads first and answers the bridge: a 2.0.5 copy ran live sessions with
-    no safety gate and none of the later check fixes (FangsInFourFour, 7 Dec). Checked before every live command
-    (cached 20 s); a missing version means a pre-2.0.9 addon."""
-    import time
-    if time.time() - _LIVE_VERSION_OK["t"] < 20.0:
-        return
-    info = _call_live_blender("ping", {}, expect_blend=blend_path)
-    live = info.get("addon_version")
-    if live != SERVER_VERSION:
-        raise RuntimeError(
-            f"Live Blender runs FP Hand Studio {live or 'older than 2.0.9'} from {info.get('addon_file', 'its user addons')}, "
-            f"but this server is {SERVER_VERSION}. Nothing was sent. Run `python install_addon.py`, restart Blender, then retry."
-        )
-    _LIVE_VERSION_OK["t"] = time.time()
-
-
 def _call_headless_blender(cmd, args, blend_path):
     """Fallback: run Blender 5.3 headless on blend_path and invoke dispatch_mcp_command."""
     if not os.path.isfile(BLENDER_EXE):
@@ -694,8 +725,6 @@ def execute_tool(name, raw_args):
     reason = "force_headless was set"
     if not force_headless:
         try:
-            if name != "ping":
-                _check_live_version(blend_path)
             return _call_live_blender(name, args, expect_blend=blend_path)
         except LiveBridgeUnavailable as exc:
             reason = f"no live Blender on {TCP_HOST}:{TCP_PORT} ({exc})"

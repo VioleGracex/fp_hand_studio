@@ -1344,6 +1344,11 @@ class FPHS_OT_BakeExportUE5(bpy.types.Operator):
                 bpy.ops.object.select_all(action="DESELECT")
                 tmp_rig.select_set(True)
                 context.view_layer.objects.active = tmp_rig
+                # The armature node in the FBX keeps the source rig's name, so the clip's root matches the
+                # skeleton it was made for (a Bip01 rig named "Bip01" exports a root called "Bip01").
+                src_name = rig.name
+                rig.name = src_name + "__fphs_src"
+                tmp_rig.name = src_name
                 bpy.ops.export_scene.fbx(
                     filepath=out_path,
                     use_selection=True,
@@ -1354,6 +1359,8 @@ class FPHS_OT_BakeExportUE5(bpy.types.Operator):
                     bake_anim_force_startend_keying=True,
                     bake_anim_simplify_factor=0.0,
                 )
+                tmp_rig.name = src_name + "_BakeTmp"
+                rig.name = src_name
                 exported.append(out_path)
 
                 baked_act = tmp_rig.animation_data.action if tmp_rig.animation_data else None
@@ -2179,6 +2186,8 @@ POSE_CHANGING_COMMANDS = {
     "snap_thumb_pinch", "set_hand_transform", "set_prop_transform", "set_finger_angles",
     "squeeze_to_contact", "solve_painted_grip",
 }
+CONTACT_SOLVER_COMMANDS = {"close_to_contact", "thumb_to_face", "rest_curl"}  # contact_solver.py (v2.1)
+POSE_CHANGING_COMMANDS |= CONTACT_SOLVER_COMMANDS
 GATE_WORSEN_MM = 0.2  # a fault already present may not grow by more than this
 
 
@@ -2981,6 +2990,12 @@ def _dispatch_mcp_command_raw(cmd, args=None):
         for area in getattr(ctx.screen, "areas", []):
             if area.type == "VIEW_3D":
                 area.tag_redraw()
+        out["frame"] = scene.frame_current
+        return out
+
+    if cmd in CONTACT_SOLVER_COMMANDS:
+        import contact_solver as cs
+        out = cs.dispatch(rig, cmd, args)
         out["frame"] = scene.frame_current
         return out
 

@@ -10,13 +10,16 @@ Imported identically by:
 Zero external dependencies beyond bpy / mathutils.
 """
 import math
+import os
 import bpy
 from mathutils import Vector, Quaternion, Matrix, Euler
 
 FINGERS = ("index", "middle", "ring", "pinky")
 ALL_DIGITS = ("thumb", "index", "middle", "ring", "pinky")
 
-# Verified AAOS limits matching TideInHerMirror/Tools/hand_limits.py
+# Joint limits come from the shared full-body table (_shared/JointROM/joint_rom.json, 'pose' values), found through
+# FPHS_JOINT_ROM or at its usual place beside _tools. A game's own table (FPHS_HAND_LIMITS / game config) overrides it.
+# The numbers typed below are only a last resort for a copy of the tool used where the table is missing.
 LIMITS = {
     "MCP": (-5.0, 90.0),
     "PIP": (-5.0, 100.0),
@@ -27,7 +30,34 @@ LIMITS = {
     "THUMB_ROLL": (-10.0, 55.0),
     "THUMB_MCP": (0.0, 55.0),
     "THUMB_IP": (0.0, 75.0),
+    "_source": "built-in fallback",
 }
+
+
+def _load_joint_rom():
+    import importlib.util
+    import os
+    cands = [os.environ.get("FPHS_JOINT_ROM", ""),
+             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_shared", "JointROM", "joint_rom.py")]
+    for c in cands:
+        if c and os.path.isdir(c):
+            c = os.path.join(c, "joint_rom.py")
+        if c and os.path.isfile(c):
+            spec = importlib.util.spec_from_file_location("fphs_joint_rom", c)
+            R = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(R)
+            LIMITS.update({
+                "MCP": R.pose("fingers", "MCP"), "PIP": R.pose("fingers", "PIP"), "DIP": R.pose("fingers", "DIP"),
+                "SPREAD": R.pose("fingers", "spread"), "TWIST": R.limit("fingers", "twist_tolerance"),
+                "THUMB_CONE": R.pose("thumb", "CMC_swing"), "THUMB_ROLL": R.pose("thumb", "CMC_roll"),
+                "THUMB_MCP": R.pose("thumb", "MCP"), "THUMB_IP": R.pose("thumb", "IP"),
+                "_source": os.path.normpath(c),
+            })
+            return True
+    return False
+
+
+_load_joint_rom()
 
 SCHEMES = [
     {
@@ -47,6 +77,109 @@ SCHEMES = [
     },
 ]
 
+
+# ------------------------------------------------------------------ Bone maps (game config) and the one limits table
+# A bone map describes a rig's hand bone names as templates, so no game is hard-coded here:
+#   {"name": "...", "hand": "Bip01 {S} Hand", "finger": "Bip01 {S} Finger{d}{seg}",
+#    "digits": {"thumb": "0", "index": "1", ...}, "segments": ["", "1", "2"],
+#    "side": {"l": "L", "r": "R"}, "limbs": ["Bip01 {S} Forearm", "Bip01 {S} UpperArm"],
+#    "tails_unreliable": true}
+# {S} is the side token, {d} the digit token, {seg} the segment token (proximal, middle, distal).
+BIP01_BONE_MAP = {
+    "name": "Bip01 (3ds Max Biped / Rocketbox)",
+    "hand": "Bip01 {S} Hand",
+    "finger": "Bip01 {S} Finger{d}{seg}",
+    "digits": {"thumb": "0", "index": "1", "middle": "2", "ring": "3", "pinky": "4"},
+    "segments": ["", "1", "2"],
+    "side": {"l": "L", "r": "R"},
+    "limbs": ["Bip01 {S} Forearm", "Bip01 {S} UpperArm", "Bip01 {S} ForeTwist", "Bip01 {S} ForeTwist1",
+              "Bip01 {S} ForeTwist2"],   # Biped forearm twist bones, when a rig has them
+    # Biped bones run along their local X; Blender's imported tails are not the next joint.
+    "tails_unreliable": True,
+    # Biped digits flex about local Z with the pad on local +Y (measured on Rocketbox Female_Adult_13: finger +Y is
+    # within 14 deg of the palm normal from joint positions; the generic thumb pad guess was 40 deg off the thumb's
+    # own flexion plane, so pinches pressed with the side of the thumb).
+    "thumb_pad_axis": "bone_y",
+}
+
+
+def scheme_from_bone_map(bm):
+    """Build a SCHEMES entry from a bone map dict (see BIP01_BONE_MAP)."""
+    side_tok = dict(bm.get("side") or {"l": "l", "r": "r"})
+    digits = dict(bm["digits"])
+    segs = list(bm.get("segments") or ["1", "2", "3"])
+    hand_t, finger_t = bm["hand"], bm["finger"]
+    return {
+        "name": bm.get("name", "bone map"),
+        "hand": lambda s: hand_t.format(S=side_tok[s]),
+        "finger": lambda f, i, s: finger_t.format(S=side_tok[s], d=digits[f], seg=segs[i - 1]),
+        "limbs": lambda s: [t.format(S=side_tok[s]) for t in bm.get("limbs", [])],
+        "side_prefix": lambda s: hand_t.split("{S}")[0] + side_tok[s] + " " if "{S} " in hand_t else None,
+        "tails_unreliable": bool(bm.get("tails_unreliable", False)),
+        "thumb_pad_axis": bm.get("thumb_pad_axis"),
+    }
+
+
+SCHEMES.append(scheme_from_bone_map(BIP01_BONE_MAP))
+
+
+def add_bone_map(bm, first=True):
+    """Register a game's bone map (from its config) ahead of the built-in schemes."""
+    sc = scheme_from_bone_map(bm)
+    SCHEMES.insert(0 if first else len(SCHEMES), sc)
+    return sc
+
+
+def apply_limits_table(mod):
+    """Read the game's ONE hand limits table (a module with FINGER, SPREAD, TWIST, THUMB, like
+    TideInHerMirror/Tools/hand_limits.py) into LIMITS, so the studio never keeps its own copy."""
+    LIMITS["MCP"] = tuple(mod.FINGER["MCP"])
+    LIMITS["PIP"] = tuple(mod.FINGER["PIP"])
+    LIMITS["DIP"] = tuple(mod.FINGER["DIP"])
+    LIMITS["SPREAD"] = float(mod.SPREAD)
+    LIMITS["TWIST"] = float(mod.TWIST)
+    LIMITS["THUMB_CONE"] = float(mod.THUMB["base"])
+    LIMITS["THUMB_ROLL"] = tuple(mod.THUMB["roll"])
+    LIMITS["THUMB_MCP"] = tuple(mod.THUMB["MCP"])
+    LIMITS["THUMB_IP"] = tuple(mod.THUMB["IP"])
+    LIMITS["_source"] = getattr(mod, "__file__", "module")
+    return LIMITS
+
+
+def load_limits_file(path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fphs_game_hand_limits", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return apply_limits_table(mod)
+
+
+def load_game_config(path):
+    """Optional game config (JSON): 'bone_map' adds a scheme, 'hand_limits' points at the limits table."""
+    import json
+    with open(path, "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    if cfg.get("bone_map"):
+        add_bone_map(cfg["bone_map"])
+    lim = cfg.get("hand_limits")
+    if lim:
+        if not os.path.isabs(lim):
+            lim = os.path.join(os.path.dirname(os.path.abspath(path)), lim)
+        load_limits_file(lim)
+    return cfg
+
+
+def _load_from_env():
+    lim = os.environ.get("FPHS_HAND_LIMITS")
+    if lim and os.path.isfile(lim):
+        load_limits_file(lim)
+    cfg = os.environ.get("FPHS_GAME_CONFIG")
+    if cfg and os.path.isfile(cfg):
+        load_game_config(cfg)
+
+
+_load_from_env()
+
 # Default human skin capsule radii (metres) used as fallback if no mesh attached
 DEFAULT_RADII = {
     "thumb":  (0.0115, 0.0092, 0.0080),
@@ -64,6 +197,8 @@ def clamp(v, lo, hi):
 def side_from_name(name):
     low = name.lower()
     if low.endswith(("_l", ".l")) or low.startswith("left"):
+        return "l"
+    if " l " in f" {low} ":  # Bip01-style "Bip01 L Finger1"
         return "l"
     return "r"
 
@@ -290,10 +425,7 @@ class HandModel:
         # Anatomical volar pad reference:
         # - 4 fingers: palm normal +P; curl hinge derived from knuckle line S (immune to pre-curled rest poses)
         # - Thumb: anatomical resting thumb pad faces ~70 deg off the palm toward the index finger (+S) + slightly palmar (+P)!
-        # Thumb pad: measured per rig, never a fixed S/P mix. A resting thumb pad faces the front of the index knuckle;
-        # the old constant (S*0.92+P*0.38, and S*0.85+P*0.52 in the builder) was off on the SedanCharge glove rig, so
-        # MCP/IP flexion swung the tip away from the index and opposition went behind the hand (FangsInFourFour, 8 Dec).
-        thumb_target = bones[self.chain["index"][0]].head_local + P * THUMB_TARGET_PALMAR_M
+        thumb_pad_ref = (S * 0.92 + P * 0.38).normalized()
         X_curl_finger = S if side == "l" else -S
 
         for d in ALL_DIGITS:
@@ -311,11 +443,11 @@ class HandModel:
                     v_seg = b.tail_local - b.head_local
                 yw = v_seg.normalized()
                 if d == "thumb":
-                    if idx == 0:   # CMC: palm-based frame (the knuckle target runs almost along this bone: 2.1.0 bug)
-                        zw = THUMB_CMC_REF_S * S + THUMB_CMC_REF_P * P
-                        zw = zw - yw * zw.dot(yw)
-                    else:
-                        zw = thumb_pad_dir(b.head_local + v_seg * 0.5, yw, thumb_target)
+                    pad_ref = thumb_pad_ref
+                    if self.scheme.get("thumb_pad_axis") == "bone_y":  # the rig's own thumb flexion plane
+                        by_ = rm3.col[1].normalized()
+                        pad_ref = by_ if by_.dot(thumb_pad_ref) >= 0.0 else -by_
+                    zw = pad_ref - yw * pad_ref.dot(yw)
                     if zw.length < 1e-6:
                         zw = P - yw * P.dot(yw)
                     zw.normalize()
@@ -387,6 +519,11 @@ class HandModel:
                 self.closed_alpha[f] = self.rest_alpha[f] + clamp(self.closed_alpha[f] - self.rest_alpha[f], -24.0, 24.0)
 
     def _find_skinned_mesh(self, rig):
+        # The skin is the mesh deformed by this rig; bone-parented props are children of the rig too.
+        skinned = [o for o in bpy.data.objects if o.type == "MESH"
+                   and any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers)]
+        if skinned:
+            return max(skinned, key=lambda o: len(o.data.vertices))
         for o in bpy.data.objects:
             if o.type == "MESH":
                 if o.parent == rig or any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers):
@@ -411,6 +548,8 @@ class HandModel:
                 b = bones[bname]
                 a = b.head_local
                 u = (b.tail_local - a)
+                if self.scheme.get("tails_unreliable"):  # length axis from the joint positions instead
+                    u = self.rest_dir_arm[bname] * self.seg_len[bname]
                 L = u.length
                 if L < 1e-5:
                     continue
@@ -959,84 +1098,6 @@ class HandModel:
             if abs(math.degrees(ej.y)) > 1.5 or abs(math.degrees(ej.z)) > 1.5:
                 violations.append(f"thumb_{self.side} {jname} off-hinge ({math.degrees(ej.y):.1f},{math.degrees(ej.z):.1f})")
         return violations
-
-
-THUMB_CMC_REF_S, THUMB_CMC_REF_P = 0.92, 0.38   # CMC (thumb_01) pad reference in the palm frame (pre-2.1.0 value)
-THUMB_TARGET_PALMAR_M = 0.025  # the thumb pad faces a point this far in front of the index knuckle (palm side)
-
-
-def thumb_pad_dir(seg_mid, yw, target):
-    """Volar pad normal for one thumb segment: toward the front of the index knuckle, square to the bone.
-
-    Shared by HandModel and fp_rig_builder so the control's hinge and the solver's hinge are the same axis."""
-    t = target - seg_mid
-    z = t - yw * t.dot(yw)
-    return z.normalized() if z.length > 1e-6 else Vector((0.0, 0.0, 1.0))
-
-
-# Arm joint limits (degrees), from _reference/JOINT_LIMITS.md: hand 70 swing / 35 twist,
-# lowerarm 145 bend / 20 twist, wrist roll at most 60 including the forearm.
-ARM_LIMITS = {"WRIST_SWING": 70.0, "WRIST_TWIST": 35.0, "ELBOW_BEND": 145.0, "ELBOW_TWIST": 20.0, "FOREARM_ROLL": 60.0}
-_ARM_WORDS = ("lowerarm", "forearm", "fore_arm", "elbow")
-_UPPER_WORDS = ("upperarm", "upper_arm", "shoulder", "arm")
-
-
-def _arm_chain(rig, hand_bone):
-    """(lowerarm, upperarm) bone names found by walking up from the hand; None if not an arm chain."""
-    b = rig.data.bones.get(hand_bone)
-    lower = upper = None
-    while b is not None and b.parent is not None:
-        b = b.parent
-        n = b.name.lower()
-        if "twist" in n:
-            continue
-        if lower is None and any(w in n for w in _ARM_WORDS):
-            lower = b.name
-            continue
-        if lower is not None and any(w in n for w in _UPPER_WORDS):
-            upper = b.name
-            break
-    return lower, upper
-
-
-def _rel_delta(rig, child, parent):
-    """Rotation of child relative to parent, measured against the rest pose (bone Y = along the bone)."""
-    pc, pp = rig.pose.bones[child], rig.pose.bones[parent]
-    rc, rp = rig.data.bones[child], rig.data.bones[parent]
-    rel_pose = (pp.matrix.to_quaternion().inverted() @ pc.matrix.to_quaternion())
-    rel_rest = (rp.matrix_local.to_quaternion().inverted() @ rc.matrix_local.to_quaternion())
-    q = rel_rest.inverted() @ rel_pose
-    if q.w < 0.0:                      # sign-safe: never read a 360 degree wrap
-        q.negate()
-    return q
-
-
-def measure_arm_violations(rig, side, hand_bone, eps=1.0):
-    """Wrist and elbow range-of-motion audit on the live pose. Strings end with the angle in degrees."""
-    out = []
-    lower, upper = _arm_chain(rig, hand_bone)
-    if lower is None:
-        return out
-    q_w = _rel_delta(rig, hand_bone, lower)
-    sw_w, tw_w = swing_twist_y(q_w)
-    wrist_swing = math.degrees(Vector((0, 1, 0)).angle(sw_w @ Vector((0, 1, 0))))
-    wrist_twist = math.degrees(tw_w)
-    if wrist_swing > ARM_LIMITS["WRIST_SWING"] + eps:
-        out.append(f"wrist_{side} bend {wrist_swing:.1f}")
-    if abs(wrist_twist) > ARM_LIMITS["WRIST_TWIST"] + eps:
-        out.append(f"wrist_{side} roll {wrist_twist:.1f}")
-    if upper is not None:
-        q_e = _rel_delta(rig, lower, upper)
-        sw_e, tw_e = swing_twist_y(q_e)
-        elbow_bend = math.degrees(Vector((0, 1, 0)).angle(sw_e @ Vector((0, 1, 0))))
-        elbow_twist = math.degrees(tw_e)
-        if elbow_bend > ARM_LIMITS["ELBOW_BEND"] + eps:
-            out.append(f"elbow_{side} bend {elbow_bend:.1f}")
-        if abs(elbow_twist) > ARM_LIMITS["ELBOW_TWIST"] + eps:
-            out.append(f"elbow_{side} twist {elbow_twist:.1f}")
-        if abs(wrist_twist + elbow_twist) > ARM_LIMITS["FOREARM_ROLL"] + eps:
-            out.append(f"forearm_{side} roll {wrist_twist + elbow_twist:.1f}")
-    return out
 
 
 # Simple cache per (rig.name, side)
