@@ -1169,7 +1169,13 @@ def measure_arm_violations(rig, side, hand_bone, eps=1.0):
     wrist_twist = math.degrees(tw_w)
     if wrist_swing > ARM_LIMITS["WRIST_SWING"] + eps:
         out.append(f"wrist_{side} bend {wrist_swing:.1f}")
-    if abs(wrist_twist) > ARM_LIMITS["WRIST_TWIST"] + eps:
+    # With forearm twist bones (lowerarm_twist_*), the hand's roll against the lowerarm is pronation/supination spread
+    # along the forearm, not a wrist twist: cap it at the forearm-roll total (JOINT_LIMITS "wrist roll at most 60
+    # including the forearm"; twist_check allows 45 per bone with twist bones). Bare-wrist rigs keep 35.
+    has_twist = any(("twist" in b.name.lower()) and (lower.lower().split("_")[0] in b.name.lower())
+                    and b.name.lower().endswith("_" + side) for b in rig.data.bones)
+    twist_cap = ARM_LIMITS["FOREARM_ROLL"] if has_twist else ARM_LIMITS["WRIST_TWIST"]
+    if abs(wrist_twist) > twist_cap + eps:
         out.append(f"wrist_{side} roll {wrist_twist:.1f}")
     if upper is not None:
         q_e = _rel_delta(rig, lower, upper)

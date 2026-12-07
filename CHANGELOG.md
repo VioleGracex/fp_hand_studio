@@ -8,6 +8,9 @@
 
 ---
 
+## [2.1.5] — 2026-12-08
+- **Palm-up support grips were refused on rigs with forearm twist bones:** `set_hand_transform` puts all forearm roll on the hand (the twist bones spread it along the forearm skin), but the gate still capped hand-vs-lowerarm twist at the bare-wrist 35°. A left hand cradling a musket fore-stock palm-up (41–46°, forearm total under 60°) was refused at every elbow (BlossomVolley B-23). With `lowerarm_twist_*` bones on that side the cap is now the forearm-roll total (60°, JOINT_LIMITS); rigs without twist bones keep 35°.
+
 ## [2.1.4] — 2026-12-08
 - **Re-merge after d85f8a5:** that merge took the remote `tactile_physics.py`, `hand_kinematics.py`, `mcp_server.py` and add-on files and dropped the local 2.0.9–2.1.2 fixes (`verify_tactile_physics(extended_ok=...)` failed with an unexpected kwarg, the bisect squeeze was gone). Redone as a 3-way merge (base e91dd34): the bisect `squeeze_to_contact`, STRAIGHT FINGER / extended_ok, the `bake_export_ue5` tool entry and the CMC palm frame are back, and the remote's `close_to_contact` / `thumb_to_face` / `rest_curl` tools and ROM-table limits stay. The remote's `thumb_pad_axis: bone_y` option now applies to MCP/IP only, signed to agree with the measured pad direction.
 
