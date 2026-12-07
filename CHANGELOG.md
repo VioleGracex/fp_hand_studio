@@ -8,6 +8,9 @@
 
 ---
 
+## [2.1.3] — 2026-12-08
+- **Merge d85f8a5 dropped the gate's helpers:** `hand_kinematics._arm_chain`, `_rel_delta`, `measure_arm_violations`, `thumb_pad_dir` and the `ARM_LIMITS` / `_ARM_WORDS` / `_UPPER_WORDS` / `THUMB_TARGET_PALMAR_M` constants were lost when the merge took the remote file, so every gated pose command failed with AttributeError. Restored verbatim from 03e2ec3; the merged ROM-table loading is kept.
+
 ## [2.1.2] — 2026-12-08
 - **check_hand_collisions agrees with the gate:** it still tested props by their bounding box, so a baton grip that `check_grip_contact` and the safety gate both passed was reported as "Index hit SM_Baton 5.3 mm" (a box corner). It now uses `_hand_overlap` (box broad phase, real-mesh refine), like the gate.
 
