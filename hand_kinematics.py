@@ -1118,3 +1118,77 @@ def get_hand_model(rig, side, force_rebuild=False):
 
 def clear_model_cache():
     _MODEL_CACHE.clear()
+
+
+# restored after merge d85f8a5 dropped them (still called by the add-on)
+THUMB_TARGET_PALMAR_M = 0.025  # the thumb pad faces a point this far in front of the index knuckle (palm side)
+ARM_LIMITS = {"WRIST_SWING": 70.0, "WRIST_TWIST": 35.0, "ELBOW_BEND": 145.0, "ELBOW_TWIST": 20.0, "FOREARM_ROLL": 60.0}
+_ARM_WORDS = ("lowerarm", "forearm", "fore_arm", "elbow")
+_UPPER_WORDS = ("upperarm", "upper_arm", "shoulder", "arm")
+
+def thumb_pad_dir(seg_mid, yw, target):
+    """Volar pad normal for one thumb segment: toward the front of the index knuckle, square to the bone.
+
+    Shared by HandModel and fp_rig_builder so the control's hinge and the solver's hinge are the same axis."""
+    t = target - seg_mid
+    z = t - yw * t.dot(yw)
+    return z.normalized() if z.length > 1e-6 else Vector((0.0, 0.0, 1.0))
+
+
+def _arm_chain(rig, hand_bone):
+    """(lowerarm, upperarm) bone names found by walking up from the hand; None if not an arm chain."""
+    b = rig.data.bones.get(hand_bone)
+    lower = upper = None
+    while b is not None and b.parent is not None:
+        b = b.parent
+        n = b.name.lower()
+        if "twist" in n:
+            continue
+        if lower is None and any(w in n for w in _ARM_WORDS):
+            lower = b.name
+            continue
+        if lower is not None and any(w in n for w in _UPPER_WORDS):
+            upper = b.name
+            break
+    return lower, upper
+
+
+def _rel_delta(rig, child, parent):
+    """Rotation of child relative to parent, measured against the rest pose (bone Y = along the bone)."""
+    pc, pp = rig.pose.bones[child], rig.pose.bones[parent]
+    rc, rp = rig.data.bones[child], rig.data.bones[parent]
+    rel_pose = (pp.matrix.to_quaternion().inverted() @ pc.matrix.to_quaternion())
+    rel_rest = (rp.matrix_local.to_quaternion().inverted() @ rc.matrix_local.to_quaternion())
+    q = rel_rest.inverted() @ rel_pose
+    if q.w < 0.0:                      # sign-safe: never read a 360 degree wrap
+        q.negate()
+    return q
+
+
+def measure_arm_violations(rig, side, hand_bone, eps=1.0):
+    """Wrist and elbow range-of-motion audit on the live pose. Strings end with the angle in degrees."""
+    out = []
+    lower, upper = _arm_chain(rig, hand_bone)
+    if lower is None:
+        return out
+    q_w = _rel_delta(rig, hand_bone, lower)
+    sw_w, tw_w = swing_twist_y(q_w)
+    wrist_swing = math.degrees(Vector((0, 1, 0)).angle(sw_w @ Vector((0, 1, 0))))
+    wrist_twist = math.degrees(tw_w)
+    if wrist_swing > ARM_LIMITS["WRIST_SWING"] + eps:
+        out.append(f"wrist_{side} bend {wrist_swing:.1f}")
+    if abs(wrist_twist) > ARM_LIMITS["WRIST_TWIST"] + eps:
+        out.append(f"wrist_{side} roll {wrist_twist:.1f}")
+    if upper is not None:
+        q_e = _rel_delta(rig, lower, upper)
+        sw_e, tw_e = swing_twist_y(q_e)
+        elbow_bend = math.degrees(Vector((0, 1, 0)).angle(sw_e @ Vector((0, 1, 0))))
+        elbow_twist = math.degrees(tw_e)
+        if elbow_bend > ARM_LIMITS["ELBOW_BEND"] + eps:
+            out.append(f"elbow_{side} bend {elbow_bend:.1f}")
+        if abs(elbow_twist) > ARM_LIMITS["ELBOW_TWIST"] + eps:
+            out.append(f"elbow_{side} twist {elbow_twist:.1f}")
+        if abs(wrist_twist + elbow_twist) > ARM_LIMITS["FOREARM_ROLL"] + eps:
+            out.append(f"forearm_{side} roll {wrist_twist + elbow_twist:.1f}")
+    return out
+
