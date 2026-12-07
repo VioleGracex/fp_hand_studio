@@ -425,7 +425,10 @@ class HandModel:
         # Anatomical volar pad reference:
         # - 4 fingers: palm normal +P; curl hinge derived from knuckle line S (immune to pre-curled rest poses)
         # - Thumb: anatomical resting thumb pad faces ~70 deg off the palm toward the index finger (+S) + slightly palmar (+P)!
-        thumb_pad_ref = (S * 0.92 + P * 0.38).normalized()
+        # Thumb pad: measured per rig, never a fixed S/P mix. A resting thumb pad faces the front of the index knuckle;
+        # the old constant (S*0.92+P*0.38, and S*0.85+P*0.52 in the builder) was off on the SedanCharge glove rig, so
+        # MCP/IP flexion swung the tip away from the index and opposition went behind the hand (FangsInFourFour, 8 Dec).
+        thumb_target = bones[self.chain["index"][0]].head_local + P * THUMB_TARGET_PALMAR_M
         X_curl_finger = S if side == "l" else -S
 
         for d in ALL_DIGITS:
@@ -443,11 +446,15 @@ class HandModel:
                     v_seg = b.tail_local - b.head_local
                 yw = v_seg.normalized()
                 if d == "thumb":
-                    pad_ref = thumb_pad_ref
-                    if self.scheme.get("thumb_pad_axis") == "bone_y":  # the rig's own thumb flexion plane
-                        by_ = rm3.col[1].normalized()
-                        pad_ref = by_ if by_.dot(thumb_pad_ref) >= 0.0 else -by_
-                    zw = pad_ref - yw * pad_ref.dot(yw)
+                    if idx == 0:   # CMC: palm-based frame (the knuckle target runs almost along this bone: 2.1.0 bug)
+                        zw = THUMB_CMC_REF_S * S + THUMB_CMC_REF_P * P
+                        zw = zw - yw * zw.dot(yw)
+                    else:
+                        zw = thumb_pad_dir(b.head_local + v_seg * 0.5, yw, thumb_target)
+                        if self.scheme.get("thumb_pad_axis") == "bone_y":  # the rig's own thumb flexion plane
+                            by_ = rm3.col[1].normalized()
+                            by_ = by_ if by_.dot(zw) >= 0.0 else -by_
+                            zw = by_ - yw * by_.dot(yw)
                     if zw.length < 1e-6:
                         zw = P - yw * P.dot(yw)
                     zw.normalize()
@@ -1100,31 +1107,9 @@ class HandModel:
         return violations
 
 
-# Simple cache per (rig.name, side)
-_MODEL_CACHE = {}
-
-
-def get_hand_model(rig, side, force_rebuild=False):
-    key = (rig.name, side, len(rig.data.bones))
-    m = _MODEL_CACHE.get(key)
-    if force_rebuild or m is None:
-        m = HandModel(rig, side)
-        _MODEL_CACHE[key] = m
-    else:
-        # Refresh live Blender Object pointer so Ctrl+Z Undo/Redo never leaves a stale StructRNA!
-        m.rig = rig
-    return m
-
-
-def clear_model_cache():
-    _MODEL_CACHE.clear()
-
-
-# restored after merge d85f8a5 dropped them (still called by the add-on)
+THUMB_CMC_REF_S, THUMB_CMC_REF_P = 0.92, 0.38   # CMC (thumb_01) pad reference in the palm frame (pre-2.1.0 value)
 THUMB_TARGET_PALMAR_M = 0.025  # the thumb pad faces a point this far in front of the index knuckle (palm side)
-ARM_LIMITS = {"WRIST_SWING": 70.0, "WRIST_TWIST": 35.0, "ELBOW_BEND": 145.0, "ELBOW_TWIST": 20.0, "FOREARM_ROLL": 60.0}
-_ARM_WORDS = ("lowerarm", "forearm", "fore_arm", "elbow")
-_UPPER_WORDS = ("upperarm", "upper_arm", "shoulder", "arm")
+
 
 def thumb_pad_dir(seg_mid, yw, target):
     """Volar pad normal for one thumb segment: toward the front of the index knuckle, square to the bone.
@@ -1133,6 +1118,13 @@ def thumb_pad_dir(seg_mid, yw, target):
     t = target - seg_mid
     z = t - yw * t.dot(yw)
     return z.normalized() if z.length > 1e-6 else Vector((0.0, 0.0, 1.0))
+
+
+# Arm joint limits (degrees), from _reference/JOINT_LIMITS.md: hand 70 swing / 35 twist,
+# lowerarm 145 bend / 20 twist, wrist roll at most 60 including the forearm.
+ARM_LIMITS = {"WRIST_SWING": 70.0, "WRIST_TWIST": 35.0, "ELBOW_BEND": 145.0, "ELBOW_TWIST": 20.0, "FOREARM_ROLL": 60.0}
+_ARM_WORDS = ("lowerarm", "forearm", "fore_arm", "elbow")
+_UPPER_WORDS = ("upperarm", "upper_arm", "shoulder", "arm")
 
 
 def _arm_chain(rig, hand_bone):
@@ -1192,3 +1184,22 @@ def measure_arm_violations(rig, side, hand_bone, eps=1.0):
             out.append(f"forearm_{side} roll {wrist_twist + elbow_twist:.1f}")
     return out
 
+
+# Simple cache per (rig.name, side)
+_MODEL_CACHE = {}
+
+
+def get_hand_model(rig, side, force_rebuild=False):
+    key = (rig.name, side, len(rig.data.bones))
+    m = _MODEL_CACHE.get(key)
+    if force_rebuild or m is None:
+        m = HandModel(rig, side)
+        _MODEL_CACHE[key] = m
+    else:
+        # Refresh live Blender Object pointer so Ctrl+Z Undo/Redo never leaves a stale StructRNA!
+        m.rig = rig
+    return m
+
+
+def clear_model_cache():
+    _MODEL_CACHE.clear()

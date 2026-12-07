@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 SERVER_NAME = "fp-hand-studio"
-SERVER_VERSION = "2.0.5"
+SERVER_VERSION = "2.1.2"
 PROTOCOL_VERSION = "2024-11-05"
 
 TCP_HOST = os.environ.get("FPHS_TCP_HOST", "127.0.0.1")
@@ -45,6 +45,7 @@ MUTATING_COMMANDS = {
     "squeeze_to_contact",
     "paint_grip_zone",
     "solve_painted_grip",
+    "bake_export_ue5",
     "close_to_contact",
     "thumb_to_face",
     "rest_curl",
@@ -480,6 +481,11 @@ TOOLS = [
                     "items": {"type": "string"},
                     "description": "Other meshes that are part of the same held item.",
                 },
+                "extended_ok": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Fingers left straight on purpose in a hold (e.g. a trigger finger). Any other finger that touches nothing and curls under 45 deg fails a hold.",
+                },
                 "check_environment": {"type": "boolean", "default": True,
                                       "description": "false can never pass; use only for quick contact readings."},
             },
@@ -674,6 +680,28 @@ def _call_live_blender(cmd, args, expect_blend=None, timeout=30.0):
     return res
 
 
+_LIVE_VERSION_OK = {"t": 0.0}
+
+
+def _check_live_version(blend_path):
+    """Refuse to drive a live Blender whose FP Hand Studio addon is not this version.
+
+    An old copy in Blender's user addons loads first and answers the bridge: a 2.0.5 copy ran live sessions with
+    no safety gate and none of the later check fixes (FangsInFourFour, 7 Dec). Checked before every live command
+    (cached 20 s); a missing version means a pre-2.0.9 addon."""
+    import time
+    if time.time() - _LIVE_VERSION_OK["t"] < 20.0:
+        return
+    info = _call_live_blender("ping", {}, expect_blend=blend_path)
+    live = info.get("addon_version")
+    if live != SERVER_VERSION:
+        raise RuntimeError(
+            f"Live Blender runs FP Hand Studio {live or 'older than 2.0.9'} from {info.get('addon_file', 'its user addons')}, "
+            f"but this server is {SERVER_VERSION}. Nothing was sent. Run `python install_addon.py`, restart Blender, then retry."
+        )
+    _LIVE_VERSION_OK["t"] = time.time()
+
+
 def _call_headless_blender(cmd, args, blend_path):
     """Fallback: run Blender 5.3 headless on blend_path and invoke dispatch_mcp_command."""
     if not os.path.isfile(BLENDER_EXE):
@@ -725,6 +753,8 @@ def execute_tool(name, raw_args):
     reason = "force_headless was set"
     if not force_headless:
         try:
+            if name != "ping":
+                _check_live_version(blend_path)
             return _call_live_blender(name, args, expect_blend=blend_path)
         except LiveBridgeUnavailable as exc:
             reason = f"no live Blender on {TCP_HOST}:{TCP_PORT} ({exc})"
