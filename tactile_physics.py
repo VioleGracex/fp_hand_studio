@@ -512,7 +512,7 @@ def verify_tactile_physics(
             else:
                 R = bpy.data.objects[target_prop_name].matrix_world.to_3x3().normalized()
             orient_res = {"tol_deg": tol}
-            for key, have in (("palm_dir", -Pw), ("thumb_dir", -Sw)):   # hand_frame P is the BACK of the hand (palm skin normals point -P)
+            for key, have in (("palm_dir", Pw), ("thumb_dir", -Sw)):   # hand_frame P = palm normal, S = index->pinky
                 want = orient.get(key)
                 if want is None:
                     continue

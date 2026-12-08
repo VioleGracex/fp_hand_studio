@@ -13,8 +13,9 @@
   hand frame are compared with the asked directions (held prop's axes by default) and a miss fails with
   WRONG GRIP ORIENTATION. Contact alone passed a right hand lying palm-down over a rifle wrist, fingers draped
   across the top (BlossomVolley B-39); the expected rifle grip is palm on the stock side, thumb over the top.
-- Note for scripts: `hand_frame` P points out of the BACK of the hand (palm skin normals are -P, dot -0.85 on the
-  BlossomVolley rig). `orient.palm_dir` is compared with -P.
+- `hand_frame` P is the palm normal (a straight index pad faces +P) and S runs index->pinky; `orient` compares
+  palm_dir with P and thumb_dir with -S. (classify_hand_vertices' `palm` list holds every hand vertex with an
+  is_gripping_side flag: averaging it does not give the palm direction.)
 
 ## 2.1.9 (2026-12-08)
 - `fp_hand_audit_sheet.py --extended-ok <digits>`: the sheet's PASS/FAIL badge runs the same contact check as
