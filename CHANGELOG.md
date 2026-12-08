@@ -8,6 +8,11 @@
 
 ---
 
+## 2.1.9 (2026-12-08)
+- `fp_hand_audit_sheet.py --extended-ok <digits>`: the sheet's PASS/FAIL badge runs the same contact check as
+  `check_grip_contact`, but had no way to pass `extended_ok`, so a trigger-finger grip that passed in the studio
+  showed FAIL (STRAIGHT FINGER) on its sheet.
+
 ## 2.1.8 (2026-12-08)
 - Elbow pole inward bound moved from the shoulder line to the body midline (rig builder + `widen_elbow_pole_ranges`).
   The pole sits on the ray from the shoulder-wrist line through the elbow; with the wrist across the chest (rifle stock,

@@ -197,7 +197,8 @@ def _run_inside_blender(args):
             for d_verts in tp.classify_hand_vertices(rig, rmesh, args.side)["distal_volar"].values():
                 volar_pad_verts.update(vi for vi, _a in d_verts)
             if args.grip:
-                phys = tp.verify_tactile_physics(rig, args.side, grip_type=args.grip, target_prop_name=args.prop)
+                phys = tp.verify_tactile_physics(rig, args.side, grip_type=args.grip, target_prop_name=args.prop,
+                                                 extended_ok=[d for d in (args.extended_ok or "").split(",") if d] or None)
                 check = {"passed": phys["passed"], "failures": phys["failures"], "contacts": phys["active_contacts"]}
         except Exception as exc:  # shown on the sheet as CHECK ERROR, never hidden
             check_error = f"{type(exc).__name__}: {exc}"
@@ -560,6 +561,7 @@ def main():
     parser.add_argument("--grip", choices=list(gl.GRIP_TYPES), default=None,
                         help="Run the contact check; the badge becomes its PASS/FAIL result.")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--extended-ok", default=None, help="Comma list of digits allowed straight (same as check_grip_contact extended_ok).")
     parser.add_argument("--tiles-dir", default=None)
     parser.add_argument("--title", default=None)
     parser.add_argument("--tile-w", type=int, default=640)
@@ -597,6 +599,8 @@ def main():
         cmd += ["--xray"]
     if args.grip:
         cmd += ["--grip", args.grip]
+    if args.extended_ok:
+        cmd += ["--extended-ok", args.extended_ok]
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0 or "AUDIT_TILES_DONE" not in proc.stdout:

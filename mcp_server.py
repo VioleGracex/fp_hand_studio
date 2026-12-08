@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 SERVER_NAME = "fp-hand-studio"
-SERVER_VERSION = "2.1.8"
+SERVER_VERSION = "2.1.9"
 PROTOCOL_VERSION = "2024-11-05"
 
 TCP_HOST = os.environ.get("FPHS_TCP_HOST", "127.0.0.1")
