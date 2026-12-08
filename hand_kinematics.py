@@ -35,7 +35,7 @@ LIMITS = {
     # about their own axis so they converge on the scaphoid tubercle (cascade sign); see _shared/JointROM/joint_rom.json
     "SPREAD_AT_90": 3.0,
     "MCP_PINKY": (-10.0, 95.0),
-    "AXIAL_AT_90": {"index": 12.0, "middle": 0.0, "ring": -10.0, "pinky": -18.0},
+    "AXIAL_AT_90": {"index": 8.0, "middle": 0.0, "ring": -6.0, "pinky": -12.0},
 }
 
 
@@ -532,7 +532,10 @@ class HandModel:
         # with tiny natural radial convergence toward middle so fingers kiss edge-to-edge without crossing)
         mid_a = self.rest_alpha["middle"]
         # Target slightly parallel (middle ~ 2 deg, slight radial/ulnar pull toward middle)
-        base_a = clamp(mid_a * 0.4, -4.0, 4.0)
+        # 2.1.7: the neutral follows the middle finger's own ray (the middle finger does not abduct; it IS the hand's
+        # axis). The old clamp(mid*0.4, +-4) assumed the wrist->middle-knuckle line runs along the middle finger; on
+        # the MPFB hand it is 10.5 deg off, so the index was pulled 22 deg into the middle finger.
+        base_a = mid_a
         self.closed_alpha = {
             "index":  clamp(base_a + 1.5, self.rest_alpha["index"] - 24.0, self.rest_alpha["index"] + 24.0),
             "middle": clamp(base_a + 0.0, self.rest_alpha["middle"] - 24.0, self.rest_alpha["middle"] + 24.0),
@@ -546,6 +549,10 @@ class HandModel:
         for f in FINGERS:
             if abs(self.closed_alpha[f] - self.rest_alpha[f]) > 24.0:
                 self.closed_alpha[f] = self.rest_alpha[f] + clamp(self.closed_alpha[f] - self.rest_alpha[f], -24.0, 24.0)
+        # 2.1.7: the neutral rays respect finger thickness. Fixed converging angles let thick fingers (MPFB) overlap
+        # their neighbour by 6 mm in a relaxed curl (BlossomVolley B-36): walking out from the middle finger, each ray
+        # opens until neighbouring straight fingers keep NEUTRAL_GAP_M of skin clearance along their whole length.
+        self._open_neutral_rays()
 
     def _find_skinned_mesh(self, rig):
         # The skin is the mesh deformed by this rig; bone-parented props are children of the rig too.
@@ -666,7 +673,8 @@ class HandModel:
         if self.mesh and self.mesh.vertex_groups and self.hand_bone in self.mesh.vertex_groups:
             gi = self.mesh.vertex_groups[self.hand_bone].index
             m_to_h = h_inv @ self.rig.matrix_world.inverted() @ self.mesh.matrix_world
-            ps = []
+            ps, pv = [], []
+            f_mid = f_min + 0.45 * (f_max - f_min)
             for v in self.mesh.data.vertices:
                 for g in v.groups:
                     if g.group == gi and g.weight > 0.55:
@@ -675,11 +683,21 @@ class HandModel:
                         sv = pt.dot(self.S_h)
                         if f_min <= fv <= f_max and s_min <= sv <= s_max:
                             ps.append(pt.dot(self.P_h))
+                            # 2.1.7: the palm-side face comes from the central/distal palm (where curled fingertips
+                            # land), not the thenar/hypothenar eminences: those put the face ~1 cm proud of the
+                            # hollow and a fist was refused 10-19 mm short (BlossomVolley MPFB hand)
+                            if fv >= f_mid and s_min + 0.006 <= sv <= s_max - 0.006:
+                                pv.append(pt.dot(self.P_h))
                         break
             if len(ps) >= 12:
                 ps.sort()
                 p_min = ps[int(len(ps) * 0.10)]
                 p_max = ps[int(len(ps) * 0.88)]
+                if len(pv) >= 12:
+                    pv.sort()
+                    vol = [x for x in pv if x > 0.5 * (pv[0] + pv[-1])]   # +P is the palm side (finger pads curl to +P)
+                    if len(vol) >= 6:
+                        p_max = min(p_max, vol[int(len(vol) * 0.35)])
 
         cf = 0.5 * (f_min + f_max)
         cs = 0.5 * (s_min + s_max)
@@ -724,6 +742,27 @@ class HandModel:
         q2 = Quaternion(Vector((1, 0, 0)), math.radians(pip - r_pip))
         q3 = Quaternion(Vector((1, 0, 0)), math.radians(dip - r_dip))
         return [q1, q2, q3]
+
+    def _open_neutral_rays(self):
+        bones = self.rig.data.bones
+        F, S = self.F_arm, self.S_arm
+        def knuckle_s(f): return bones[self.chain[f][0]].head_local.dot(S)
+        def length(f): return sum(self.seg_len[n] for n in self.chain[f])
+        def rad(f): return max(self.radii.get(n, 0.008) for n in self.chain[f])
+        def gap(a, b, aa, ab):   # b lies ulnar (+S) of a; clearance at the fingertips of straight fingers
+            d0 = knuckle_s(b) - knuckle_s(a)
+            dt = d0 + min(length(a), length(b)) * (math.sin(math.radians(ab)) - math.sin(math.radians(aa)))
+            return min(d0, dt) - (rad(a) + rad(b))
+        for a, b, move in (("middle", "index", "b"), ("middle", "ring", "b"), ("ring", "pinky", "b")):
+            lo, hi = (b, a) if knuckle_s(b) < knuckle_s(a) else (a, b)   # lo = radial finger of the pair
+            for _ in range(60):
+                if gap(lo, hi, self.closed_alpha[lo], self.closed_alpha[hi]) >= NEUTRAL_GAP_M:
+                    break
+                step = -0.5 if b == lo else 0.5   # open the outer finger away from its inner neighbour
+                nv = self.closed_alpha[b] + step
+                if abs(nv - self.rest_alpha[b]) > 24.0:
+                    break
+                self.closed_alpha[b] = nv
 
     def _spread_sign(self, fname):
         b0 = self.chain[fname][0]
@@ -1145,6 +1184,7 @@ class HandModel:
 
 THUMB_CMC_REF_S, THUMB_CMC_REF_P = 0.92, 0.38   # CMC (thumb_01) pad reference in the palm frame (pre-2.1.0 value)
 THUMB_TARGET_PALMAR_M = 0.025  # the thumb pad faces a point this far in front of the index knuckle (palm side)
+NEUTRAL_GAP_M = 0.003   # skin clearance between neighbouring straight fingers on their neutral rays
 
 
 def thumb_pad_dir(seg_mid, yw, target):
