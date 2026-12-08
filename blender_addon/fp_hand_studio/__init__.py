@@ -1,7 +1,7 @@
 bl_info = {
     "name": "FP Hand Studio",
     "author": "Ouiki / Parsewave Pipeline",
-    "version": (2, 1, 7),
+    "version": (2, 1, 8),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar (N) > FP Hand Studio",
     "description": "Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard (blocks overlap & guides which finger to move), clamped wrist sliders, Unity gizmos, and 1-click UE5 FBX bake & export.",
@@ -1865,8 +1865,12 @@ class VIEW3D_PT_FPHS_Export(bpy.types.Panel):
 
 def _pole_inward_reach(rig, s):
     """Pole-local x of the shoulder (upperarm head) seen from the elbow pole's rest: the inward pole bound."""
+    # 2.1.8: the body midline (shoulder midpoint), not the shoulder: the pole lies on the ray from the shoulder-wrist
+    # line through the elbow, so with the wrist across the chest (rifle stock, two-hand hold) a down-pointing elbow puts
+    # the pole inboard of the shoulder; the old bound refused every such hold. Crossing the midline is still refused.
     cb = rig.data.bones[f"CTRL_Elbow_{s.upper()}"]; xa = cb.matrix_local.to_3x3().col[0].normalized()
-    return (rig.data.bones[f"upperarm_{s}"].head_local - cb.head_local).dot(xa)
+    mid = (rig.data.bones["upperarm_l"].head_local + rig.data.bones["upperarm_r"].head_local) * 0.5
+    return (mid - cb.head_local).dot(xa)
 
 
 def widen_elbow_pole_ranges(rig):
@@ -1877,7 +1881,9 @@ def widen_elbow_pole_ranges(rig):
         c = pb.constraints.get("Elbow_Pole_Range") if pb else None
         if not c: continue
         lat = _pole_inward_reach(rig, s)
-        if c.max_x > 0.3: c.min_x = min(c.min_x, lat)
+        # the inward side is the side the midline lies on (2.1.8; deciding by max_x > 0.3 picked the wrong side once a
+        # bound had already been widened, so the right pole stayed at the shoulder line)
+        if lat < 0: c.min_x = min(c.min_x, lat)
         else: c.max_x = max(c.max_x, lat)
         out[s] = (round(c.min_x, 3), round(c.max_x, 3))
     return out

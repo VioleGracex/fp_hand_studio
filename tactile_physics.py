@@ -23,8 +23,10 @@ def find_rig_mesh(rig):
             continue
         if obj.name.startswith("WGT_"):
             continue
-        uses_rig = (obj.parent == rig) or any(
-            m.type == "ARMATURE" and m.object == rig for m in obj.modifiers
+        # 2.1.8: a mesh parented to one bone (a held prop) is not the skinned hand, however many vertices it has:
+        # the BlossomVolley hero matchlock (5.6k verts, child of gun_r) was taken for the hand mesh
+        uses_rig = any(m.type == "ARMATURE" and m.object == rig for m in obj.modifiers) or (
+            obj.parent == rig and obj.parent_type != "BONE" and len(obj.vertex_groups) > 0
         )
         if uses_rig and len(obj.data.vertices) > best_verts:
             best = obj

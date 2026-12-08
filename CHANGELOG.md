@@ -8,6 +8,16 @@
 
 ---
 
+## 2.1.8 (2026-12-08)
+- Elbow pole inward bound moved from the shoulder line to the body midline (rig builder + `widen_elbow_pole_ranges`).
+  The pole sits on the ray from the shoulder-wrist line through the elbow; with the wrist across the chest (rifle stock,
+  two-hand hold) a down-pointing elbow puts the pole inboard of the shoulder, so every such hold was refused
+  (BlossomVolley R1: 0 of 300k sampled holds passed). Elbows crossing the midline are still refused.
+- `widen_elbow_pole_ranges` picks the inward side from the sign of the midline offset (it chose by `max_x > 0.3`,
+  so a bound already widened on the right was left at the shoulder line).
+- `find_rig_mesh` ignores meshes parented to a single bone (held props): a prop with more vertices than the hand was
+  taken for the hand, and every squeeze/contact check said "The hand mesh cannot be its own held prop".
+
 ## [2.1.7] — 2026-12-08
 - **The shared ROM table was missing on this PC:** `_load_joint_rom()` looked for `_shared/JointROM/joint_rom.py` (7d32d56), which never landed here, so every pose used the typed fallback (MCP twist tolerance 0.5 deg, spread 25 deg at any flexion). The table now exists (`_shared/JointROM/joint_rom.json` + `.py`), with sources: AAOS, Hume 1990, a pooled finger-ROM table (PMC4372184), the cascade sign (PMC6436119), MCP abduction vs flexion (collateral ligaments). Finger/thumb rows added to `_reference/JOINT_LIMITS.md`.
 - **MCP abduction narrows with flexion:** `spread_limit(mcp)`: 20 deg straight down to 3 deg at 90 deg, measured from the finger's neutral parallel ray. `measure_rom_violations` checks it at every flexion (the old check skipped spread above 70 deg).

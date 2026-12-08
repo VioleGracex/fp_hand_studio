@@ -564,10 +564,15 @@ for s in ("l", "r"):
     ll_e.use_min_x = ll_e.use_max_x = True
     ll_e.use_min_y = ll_e.use_max_y = True
     ll_e.use_min_z = ll_e.use_max_z = True
+    # inward bound reaches the shoulder's own line (2.1.6): the pole rests ~0.5 m outboard, so a fixed -0.14 kept every
+    # elbow far out to the side and refused any elbow under a held fore-stock; past the shoulder line is still refused
+    _cb = rig.data.bones[f"CTRL_Elbow_{s.upper()}"]; _xa = _cb.matrix_local.to_3x3().col[0].normalized()
+    # 2.1.8: inward bound at the body midline (see _pole_inward_reach in the add-on)
+    _lat = ((rig.data.bones["upperarm_l"].head_local + rig.data.bones["upperarm_r"].head_local) * 0.5 - _cb.head_local).dot(_xa)
     if (rig.data.bones[f"upperarm_{s}"].head_local.x - _sh_mid.x) >= 0.0:
-        ll_e.min_x, ll_e.max_x = -0.14, 0.45
+        ll_e.min_x, ll_e.max_x = min(-0.14, _lat), 0.45
     else:
-        ll_e.min_x, ll_e.max_x = -0.45, 0.14
+        ll_e.min_x, ll_e.max_x = -0.45, max(0.14, _lat)
     ll_e.min_y, ll_e.max_y = -0.45, 0.35
     ll_e.min_z, ll_e.max_z = -0.45, 0.25
 
