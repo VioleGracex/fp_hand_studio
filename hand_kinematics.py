@@ -31,7 +31,24 @@ LIMITS = {
     "THUMB_MCP": (0.0, 55.0),
     "THUMB_IP": (0.0, 75.0),
     "_source": "built-in fallback",
+    # 2.1.7: MCP abduction narrows with flexion (collateral ligaments taut in flexion) and flexed fingers turn slightly
+    # about their own axis so they converge on the scaphoid tubercle (cascade sign); see _shared/JointROM/joint_rom.json
+    "SPREAD_AT_90": 3.0,
+    "MCP_PINKY": (-10.0, 95.0),
+    "AXIAL_AT_90": {"index": 12.0, "middle": 0.0, "ring": -10.0, "pinky": -18.0},
 }
+
+
+def spread_limit(mcp_deg):
+    """Allowed MCP abduction from the finger's neutral (closed, parallel) ray at this flexion: full SPREAD straight,
+    SPREAD_AT_90 at 90 deg flexion (linear), never below it."""
+    t = max(0.0, min(1.0, mcp_deg / 90.0))
+    return LIMITS["SPREAD"] + (LIMITS["SPREAD_AT_90"] - LIMITS["SPREAD"]) * t
+
+
+def axial_coupled(fname, mcp_deg):
+    """Coupled MCP axial rotation (deg) at this flexion; the sign convention is the finger's anatomical +Y."""
+    return LIMITS["AXIAL_AT_90"].get(fname, 0.0) * max(0.0, min(1.0, mcp_deg / 90.0))
 
 
 def _load_joint_rom():
@@ -49,6 +66,8 @@ def _load_joint_rom():
             LIMITS.update({
                 "MCP": R.pose("fingers", "MCP"), "PIP": R.pose("fingers", "PIP"), "DIP": R.pose("fingers", "DIP"),
                 "SPREAD": R.pose("fingers", "spread"), "TWIST": R.limit("fingers", "twist_tolerance"),
+                "SPREAD_AT_90": R.pose("fingers", "spread_at_90"), "MCP_PINKY": R.pose("fingers", "MCP_pinky"),
+                "AXIAL_AT_90": dict(R.pose("fingers", "axial_coupled_at_90")),
                 "THUMB_CONE": R.pose("thumb", "CMC_swing"), "THUMB_ROLL": R.pose("thumb", "CMC_roll"),
                 "THUMB_MCP": R.pose("thumb", "MCP"), "THUMB_IP": R.pose("thumb", "IP"),
                 "_source": os.path.normpath(c),
@@ -520,6 +539,9 @@ class HandModel:
             "ring":   clamp(base_a - 1.5, self.rest_alpha["ring"] - 24.0, self.rest_alpha["ring"] + 24.0),
             "pinky":  clamp(base_a - 3.5, self.rest_alpha["pinky"] - 24.0, self.rest_alpha["pinky"] + 24.0),
         }
+        # Coupled-axial sign: a handedness-invariant +Y (studio convention); the table's signs were set so flexed
+        # fingertips converge (tests/finger_hinge_check.py converge_ratio < 1 in a fist).
+        self.axial_sign = 1.0 if (F.cross(P)).dot(S) >= 0.0 else -1.0
         # Note: ensure each closed_alpha is strictly within +-24.5 deg of rest_alpha (hand_limits SPREAD = 25 deg!)
         for f in FINGERS:
             if abs(self.closed_alpha[f] - self.rest_alpha[f]) > 24.0:
@@ -674,14 +696,18 @@ class HandModel:
         mcp/pip/dip_deg: true anatomical joint flexion angles from straight 0 deg (clamped to hand_limits).
         """
         r_mcp, r_pip, r_dip = self.rest_bend[fname]
-        mcp = clamp(mcp_deg, LIMITS["MCP"][0], LIMITS["MCP"][1])
+        mlim = LIMITS["MCP_PINKY"] if fname == "pinky" else LIMITS["MCP"]
+        mcp = clamp(mcp_deg, mlim[0], mlim[1])
         pip = clamp(pip_deg, LIMITS["PIP"][0], LIMITS["PIP"][1])
         dip = clamp(dip_deg, LIMITS["DIP"][0], LIMITS["DIP"][1])
 
         base_a = self.closed_alpha[fname] if spread_ref == "closed" else self.rest_alpha[fname]
         target_a = base_a + spread_deg
-        # Clamp spread within +-25 deg of rest_alpha (hand_limits SPREAD)
-        delta_a = clamp(target_a - self.rest_alpha[fname], -LIMITS["SPREAD"], LIMITS["SPREAD"])
+        # 2.1.7: abduction is measured from the finger's neutral parallel ray and narrows with flexion
+        sl = spread_limit(mcp)
+        neutral = self.closed_alpha[fname]
+        target_a = clamp(target_a, neutral - sl, neutral + sl)
+        delta_a = clamp(target_a - self.rest_alpha[fname], -LIMITS["SPREAD"] - 25.0, LIMITS["SPREAD"] + 25.0)
 
         # Pure untwisted MCP swing from rest direction to target direction in (F, S, P)
         # In anatomical frame B_anat of bone 0: +X curls toward +Z (P); +Z swings around P!
@@ -694,10 +720,14 @@ class HandModel:
         sz = 1.0 if (z0_w.cross(y0_w)).dot(self.S_arm) >= 0.0 else -1.0
 
         q_mcp_raw = Quaternion(Vector((0, 0, 1)), math.radians(delta_a * sz)) @ Quaternion(Vector((1, 0, 0)), math.radians(mcp - r_mcp))
-        q1 = untwist_y(q_mcp_raw)
+        q1 = (untwist_y(q_mcp_raw) @ Quaternion(Vector((0, 1, 0)), math.radians(self.axial_sign * axial_coupled(fname, mcp)))).normalized()
         q2 = Quaternion(Vector((1, 0, 0)), math.radians(pip - r_pip))
         q3 = Quaternion(Vector((1, 0, 0)), math.radians(dip - r_dip))
         return [q1, q2, q3]
+
+    def _spread_sign(self, fname):
+        b0 = self.chain[fname][0]
+        return 1.0 if (self.rest_world_pad[b0].cross(self.rest_dir_arm[b0])).dot(self.S_arm) >= 0.0 else -1.0
 
     def thumb_quats_anat(self, palmar_abd, opp_adduct, pronation_roll, mcp_deg, ip_deg):
         """Compute [q1, q2, q3] for thumb in anatomical frame B_anat.
@@ -1071,15 +1101,21 @@ class HandModel:
         for f in FINGERS:
             q1, q2, q3 = anat_quats[f]
             r_mcp, r_pip, r_dip = self.rest_bend[f]
-            _, tw1 = swing_twist_y(q1)
-            if abs(math.degrees(tw1)) > LIMITS["TWIST"] + eps:
-                violations.append(f"{f}_{self.side} MCP twist {math.degrees(tw1):.1f}")
-            e1 = q1.to_euler("ZXY")
+            q_sw1, tw1 = swing_twist_y(q1)
+            e1 = q_sw1.to_euler("ZXY")
             mcp = r_mcp + math.degrees(e1.x)
-            if not (LIMITS["MCP"][0] - eps <= mcp <= LIMITS["MCP"][1] + eps):
+            mlim = LIMITS["MCP_PINKY"] if f == "pinky" else LIMITS["MCP"]
+            if not (mlim[0] - eps <= mcp <= mlim[1] + eps):
                 violations.append(f"{f}_{self.side} MCP {mcp:.1f}")
-            if mcp < 70.0 and abs(math.degrees(e1.z)) > LIMITS["SPREAD"] + eps:
-                violations.append(f"{f}_{self.side} spread {math.degrees(e1.z):.1f}")
+            # axial: only the coupled rotation for this flexion, within the free tolerance
+            tw = math.degrees(tw1) * self.axial_sign
+            if abs(tw - axial_coupled(f, mcp)) > LIMITS["TWIST"] + eps:
+                violations.append(f"{f}_{self.side} MCP twist {tw:.1f} (coupled {axial_coupled(f, mcp):.1f})")
+            # abduction from the neutral parallel ray, narrowing with flexion (no more >70 deg skip)
+            ray_a = self.rest_alpha[f] + math.degrees(e1.z) * (1.0 if self._spread_sign(f) > 0 else -1.0)
+            ab = ray_a - self.closed_alpha[f]
+            if abs(ab) > spread_limit(max(0.0, mcp)) + 1.5 + eps:
+                violations.append(f"{f}_{self.side} spread {ab:.1f} at MCP {mcp:.0f} (max {spread_limit(max(0.0, mcp)):.1f})")
             for jname, qj, rj, lim in (("PIP", q2, r_pip, LIMITS["PIP"]), ("DIP", q3, r_dip, LIMITS["DIP"])):
                 ej = qj.to_euler("XYZ")
                 ang = rj + math.degrees(ej.x)

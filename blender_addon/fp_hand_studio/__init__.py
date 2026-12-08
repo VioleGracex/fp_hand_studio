@@ -1,7 +1,7 @@
 bl_info = {
     "name": "FP Hand Studio",
     "author": "Ouiki / Parsewave Pipeline",
-    "version": (2, 1, 5),
+    "version": (2, 1, 7),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar (N) > FP Hand Studio",
     "description": "Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard (blocks overlap & guides which finger to move), clamped wrist sliders, Unity gizmos, and 1-click UE5 FBX bake & export.",
@@ -1863,6 +1863,26 @@ class VIEW3D_PT_FPHS_Export(bpy.types.Panel):
         op = layout.operator("fphs.bake_export_ue5", text="Bake & Export All Clips (UE5)", icon="FILE_FOLDER"); op.export_all = True
 
 
+def _pole_inward_reach(rig, s):
+    """Pole-local x of the shoulder (upperarm head) seen from the elbow pole's rest: the inward pole bound."""
+    cb = rig.data.bones[f"CTRL_Elbow_{s.upper()}"]; xa = cb.matrix_local.to_3x3().col[0].normalized()
+    return (rig.data.bones[f"upperarm_{s}"].head_local - cb.head_local).dot(xa)
+
+
+def widen_elbow_pole_ranges(rig):
+    """Apply the 2.1.6 inward pole bound to a rig built before it (edit blends keep the old constraint values)."""
+    out = {}
+    for s in ("l", "r"):
+        pb = rig.pose.bones.get(f"CTRL_Elbow_{s.upper()}")
+        c = pb.constraints.get("Elbow_Pole_Range") if pb else None
+        if not c: continue
+        lat = _pole_inward_reach(rig, s)
+        if c.max_x > 0.3: c.min_x = min(c.min_x, lat)
+        else: c.max_x = max(c.max_x, lat)
+        out[s] = (round(c.min_x, 3), round(c.max_x, 3))
+    return out
+
+
 class FPHS_OT_NormalizeImportedRig(bpy.types.Operator):
     bl_idname = "fphs.normalize_imported_rig"
     bl_label = "Fix / Normalize Imported FP Rig"
@@ -2061,10 +2081,11 @@ class FPHS_OT_NormalizeImportedRig(bpy.types.Operator):
                     ll_e.owner_space = "LOCAL"
                     ll_e.use_transform_limit = True
                     ll_e.use_min_x = ll_e.use_max_x = ll_e.use_min_y = ll_e.use_max_y = ll_e.use_min_z = ll_e.use_max_z = True
+                    _lat = _pole_inward_reach(rig, s)   # 2.1.6: inward bound at the shoulder line, not 0.14 m off the outboard rest
                     if (rig.data.bones[f"upperarm_{s}"].head_local.x - _sh_mid.x) >= 0.0:
-                        ll_e.min_x, ll_e.max_x = -0.14, 0.45
+                        ll_e.min_x, ll_e.max_x = min(-0.14, _lat), 0.45
                     else:
-                        ll_e.min_x, ll_e.max_x = -0.45, 0.14
+                        ll_e.min_x, ll_e.max_x = -0.45, max(0.14, _lat)
                     ll_e.min_y, ll_e.max_y = -0.45, 0.35
                     ll_e.min_z, ll_e.max_z = -0.45, 0.25
                 rig.data.bones[f"lowerarm_{s}"].use_inherit_rotation = False

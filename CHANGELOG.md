@@ -8,6 +8,17 @@
 
 ---
 
+## [2.1.7] — 2026-12-08
+- **The shared ROM table was missing on this PC:** `_load_joint_rom()` looked for `_shared/JointROM/joint_rom.py` (7d32d56), which never landed here, so every pose used the typed fallback (MCP twist tolerance 0.5 deg, spread 25 deg at any flexion). The table now exists (`_shared/JointROM/joint_rom.json` + `.py`), with sources: AAOS, Hume 1990, a pooled finger-ROM table (PMC4372184), the cascade sign (PMC6436119), MCP abduction vs flexion (collateral ligaments). Finger/thumb rows added to `_reference/JOINT_LIMITS.md`.
+- **MCP abduction narrows with flexion:** `spread_limit(mcp)`: 20 deg straight down to 3 deg at 90 deg, measured from the finger's neutral parallel ray. `measure_rom_violations` checks it at every flexion (the old check skipped spread above 70 deg).
+- **Flexed fingers converge (cascade sign):** the curled fingertips fanned outward (index-pinky DIP spacing / knuckle spacing 1.06-1.15 in GRIP/CLENCH; a real fist converges). Coupled MCP axial rotation per finger at 90 deg flexion (index +12, middle 0, ring -10, pinky -18, scaled by flexion) now gives 0.95 (GRIP) and 0.86 (CLENCH). The twist check allows only that coupled value +-5 deg.
+- Pinky MCP flexion to 95 deg, thumb IP hyperextension to -10 deg (pose).
+- `SERVER_VERSION` was still 2.1.2 while the add-on was 2.1.6 (the live version guard refuses on a mismatch): both 2.1.7.
+- New regression `tests/finger_hinge_check.py` (curl-plane skew, neighbour crossing, convergence ratio, ROM violations per preset and hand).
+
+## [2.1.6] — 2026-12-08
+- **Every elbow under a held fore-stock was refused:** `Elbow_Pole_Range` allowed the pole only 0.14 m inward of its rest, and the rest pole sits ~0.5 m outboard of the shoulder, so the pole could never come inside ~0.43 m off the shoulder line. With the elbow forced far out, a left hand on a musket fore-stock needed 75°+ of forearm roll at every pose (BlossomVolley B-23: 0 of millions of two-hand holds passed). The inward bound now reaches the shoulder's own line (`_pole_inward_reach`); crossing toward the chest past it is still refused. `widen_elbow_pole_ranges(rig)` applies it to edit blends built before 2.1.6.
+
 ## [2.1.5] — 2026-12-08
 - **Palm-up support grips were refused on rigs with forearm twist bones:** `set_hand_transform` puts all forearm roll on the hand (the twist bones spread it along the forearm skin), but the gate still capped hand-vs-lowerarm twist at the bare-wrist 35°. A left hand cradling a musket fore-stock palm-up (41–46°, forearm total under 60°) was refused at every elbow (BlossomVolley B-23). With `lowerarm_twist_*` bones on that side the cap is now the forearm-roll total (60°, JOINT_LIMITS); rigs without twist bones keep 35°.
 
