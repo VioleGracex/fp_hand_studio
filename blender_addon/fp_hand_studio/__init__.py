@@ -1,7 +1,7 @@
 bl_info = {
     "name": "FP Hand Studio",
     "author": "Ouiki / Parsewave Pipeline",
-    "version": (2, 1, 9),
+    "version": (2, 2, 0),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar (N) > FP Hand Studio",
     "description": "Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard (blocks overlap & guides which finger to move), clamped wrist sliders, Unity gizmos, and 1-click UE5 FBX bake & export.",
@@ -2946,6 +2946,7 @@ def _dispatch_mcp_command_raw(cmd, args=None):
             target_prop_name=target_prop,
             extra_held=args.get("extra_held"),
             extended_ok=args.get("extended_ok"),
+            orient=args.get("orient"),
         )
         _TACTILE_DOTS = res.pop("hud_dots", {"touch": [], "clip": []})
         res["frame"] = scene.frame_current

@@ -8,6 +8,14 @@
 
 ---
 
+## 2.2.0 (2026-12-08)
+- `check_grip_contact` gains `orient` {palm_dir, thumb_dir, tol_deg, space}: the palm normal and the thumb side of the
+  hand frame are compared with the asked directions (held prop's axes by default) and a miss fails with
+  WRONG GRIP ORIENTATION. Contact alone passed a right hand lying palm-down over a rifle wrist, fingers draped
+  across the top (BlossomVolley B-39); the expected rifle grip is palm on the stock side, thumb over the top.
+- Note for scripts: `hand_frame` P points out of the BACK of the hand (palm skin normals are -P, dot -0.85 on the
+  BlossomVolley rig). `orient.palm_dir` is compared with -P.
+
 ## 2.1.9 (2026-12-08)
 - `fp_hand_audit_sheet.py --extended-ok <digits>`: the sheet's PASS/FAIL badge runs the same contact check as
   `check_grip_contact`, but had no way to pass `extended_ok`, so a trigger-finger grip that passed in the studio

@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 SERVER_NAME = "fp-hand-studio"
-SERVER_VERSION = "2.1.9"
+SERVER_VERSION = "2.2.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 TCP_HOST = os.environ.get("FPHS_TCP_HOST", "127.0.0.1")
@@ -488,6 +488,10 @@ TOOLS = [
                 },
                 "check_environment": {"type": "boolean", "default": True,
                                       "description": "false can never pass; use only for quick contact readings."},
+                "orient": {
+                    "type": "object",
+                    "description": "Optional grip orientation: {palm_dir:[x,y,z], thumb_dir:[x,y,z], tol_deg:35, space:'prop'|'world'}. palm_dir = where the palm skin faces, thumb_dir = the side the thumb lies on, in the held prop's local axes. Off by more than tol_deg fails with WRONG GRIP ORIENTATION.",
+                },
             },
             required=["side", "grip_type", "target_prop_name"],
         ),

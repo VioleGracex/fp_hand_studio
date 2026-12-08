@@ -234,8 +234,14 @@ def verify_tactile_physics(
     check_environment=True,
     extra_held=None,
     extended_ok=None,
+    orient=None,
 ):
     """Check skin contact and clipping between one posed hand and the prop it holds.
+
+    orient (optional, 2.2.0): {"palm_dir": [x,y,z], "thumb_dir": [x,y,z], "tol_deg": 35, "space": "prop"|"world"}.
+    palm_dir is where the palm faces (out of the palm skin), thumb_dir the side the thumb lies on (pinky->index),
+    both in the held prop's local axes by default. A grip whose palm or thumb points elsewhere fails with
+    WRONG GRIP ORIENTATION (BlossomVolley: right hand palm-down over a rifle wrist passed on contact alone).
 
     grip_type ("pinch" or "hold") and target_prop_name are required: there is no safe guess.
     `passed` is only True when the surroundings were checked too.
@@ -497,8 +503,29 @@ def verify_tactile_physics(
                     f"and none squeeze against each other (dot <= {gl.OPPOSE_DOT})"
                 )
 
+        orient_res = None
+        if orient:
+            _, Fw, Sw, Pw = fk_w["hand_frame"]
+            tol = float(orient.get("tol_deg", 35.0))
+            if str(orient.get("space", "prop")) == "world" or not held_objs:
+                R = Matrix.Identity(3)
+            else:
+                R = bpy.data.objects[target_prop_name].matrix_world.to_3x3().normalized()
+            orient_res = {"tol_deg": tol}
+            for key, have in (("palm_dir", -Pw), ("thumb_dir", -Sw)):   # hand_frame P is the BACK of the hand (palm skin normals point -P)
+                want = orient.get(key)
+                if want is None:
+                    continue
+                wv = (R @ Vector(want)).normalized()
+                ang = math.degrees(math.acos(max(-1.0, min(1.0, have.normalized().dot(wv)))))
+                orient_res[key.replace("_dir", "_err_deg")] = round(ang, 1)
+                if ang > tol:
+                    failures.append(f"WRONG GRIP ORIENTATION: {key.split('_')[0]} is {ang:.0f} deg off the asked "
+                                    f"direction (limit {tol:.0f})")
+
         return {
             "passed": support_ok and not failures,
+            "orientation": orient_res,
             "check": "skin contact and clipping (geometry only: no mass, torque or balance)",
             "side": side,
             "grip_type": grip_type,
