@@ -1,0 +1,84 @@
+{
+ "gun_scale": [
+  1.0,
+  1.0,
+  1.0
+ ],
+ "arm_src_slots": [
+  "BV_Skin"
+ ],
+ "side_only": "l",
+ "caps": 1,
+ "arm_faces": {
+  "MI_BV_FP_Glove": 0,
+  "MI_BV_FP_Skin": 1828,
+  "MI_BV_FP_Sleeve": 0,
+  "MI_BV_FP_Wrap": 1
+ },
+ "ink_faces_dropped": [
+  98,
+  0
+ ],
+ "part_in_faces": 3560,
+ "SM_BV_FPArmsHold_box_cm": [
+  [
+   -26.2,
+   -33.1,
+   -26.7
+  ],
+  [
+   42.2,
+   32.6,
+   4.4
+  ]
+ ],
+ "gun_src_slots": [
+  "MI_BV_G_Wood",
+  "MI_BV_G_Iron",
+  "MI_BV_G_Brass",
+  "MI_BV_G_Cord"
+ ],
+ "gun_slots": [
+  "MI_BV_C_GunWood",
+  "MI_BV_C_GunIron",
+  "MI_BV_C_Gold",
+  "MI_BV_FP_Wrap"
+ ],
+ "SM_BV_MatchlockFP_box_cm": [
+  [
+   -26.7,
+   -3.5,
+   -14.6
+  ],
+  [
+   106.8,
+   2.4,
+   7.7
+  ]
+ ],
+ "cam_in_gun_cm": [
+  -29.13,
+  6.66,
+  10.63
+ ],
+ "cam_fwd_in_gun": [
+  0.9969,
+  -0.0555,
+  -0.0553
+ ],
+ "cam_up_in_gun": [
+  0.0554,
+  -0.0,
+  0.9985
+ ],
+ "muzzle_gun_cm": [
+  106.77,
+  0.0,
+  1.6
+ ],
+ "match_gun_cm": [
+  15.28,
+  -2.93,
+  7.66
+ ]
+}

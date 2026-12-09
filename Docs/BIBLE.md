@@ -25,13 +25,16 @@
 | `hand_kinematics.py` | Pure-math `(F, S, P)` hand frame, AAOS ROM limits, depsgraph-free FK, 5-DOF `ThumbSolver`, capsule collision checker |
 | `tactile_physics.py` | Deformed-mesh pad, nail and palm classifier, contact and clipping check, `squeeze_fingers_to_surface` |
 | `grip_limits.py` | Shared limits for the contact check and audit sheet |
-| `motion_guard.py` | Rotation unwrap and the speed check command |
+| `motion_guard.py` | Rotation unwrap, the speed check and the timing-beat check (`--beats`, 2.2.4) |
+| `motion_templates.json` | Phase key times and beats for 29 FP actions (2.2.4) |
+| `game_holds/` | Holds made in games with their status (`game_holds.json`); BlossomVolley matchlock: unfinished, good enough (2.2.5) |
+| `Docs/motion_reference/` | `FP_MOTION_RULES.md` (grip, arm, timing rules) and `SOURCES.md` (licences) |
 | `fp_hand_audit_sheet.py` | Six-side colour or X-ray audit sheet |
 | `install_addon.py` | Installs the addon and points it at the repo |
 | `fp_camera_rig.py` | 1-click Studio Camera System (`FP`, `Front`, `Back`, `Left`, `Right`, `Top`, `Bottom`, `3/4 Audit`, `Focus L/R`, `Orbit/Zoom/Lock`) |
 | `fp_grip_painter.py` | Interactive 3D raycast Paint-to-Grip brush, persistent prop anchors (`fphs_grip_zones`), 3D overlay, and painted-grip solver |
 | `fp_rig_builder.py` | Reusable 2-bone Arm IK + `YXZ` forearm twist + palm-aligned wrist limiter + anatomical `CTRL_<Digit>` rig builder |
-| `solve_preset_library.py` | Two-stage Contact + BVH solver generating `hand_poses_library.json` (20 zero-overlap poses × L/R) |
+| `solve_preset_library.py` | Two-stage Contact + BVH solver generating `hand_poses_library.json` (32 zero-overlap poses × L/R; `--only/--merge` since 2.2.4) |
 | `render_pose_thumbnails.py` | Headless studio thumbnail renderer (`256×256` PNGs in `pose_thumbnails/`) |
 | `blender_addon/fp_hand_studio/__init__.py` | Blender 5.3 addon: 5 collapsible N-panel sections, Visual Pose Gallery, Collision Guard HUD, 3D Tactile Dots, Live TCP MCP bridge (`127.0.0.1:9877`) |
 | `mcp_server.py` | Pure Python stdlib JSON-RPC 2.0 MCP server (20 tools, live TCP + headless Blender fallback) |

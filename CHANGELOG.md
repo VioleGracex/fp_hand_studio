@@ -8,6 +8,51 @@
 
 ---
 
+## 2.2.5 (2026-12-09)
+- New: `game_holds/` keeps the real holds made with the studio in games, with an index (`game_holds.json`) and a
+  status for each. First entry, BlossomVolley_Matchlock (status unfinished_good_enough). It holds the edit blend, the
+  baked hold mesh, the musket prop, the gun-frame export and `HOLD.md`, which covers the grips, the procedural motion
+  set with its timings, and what is still missing (no keyed reload clips, fingers baked rigid, thumb over the sight
+  centre, no audit sheet).
+- Fix: `SERVER_VERSION` was still 2.2.0 while the add-on went to 2.2.3/2.2.4. The live version guard compares them
+  exactly, so every live call was refused. Both are now 2.2.5.
+
+## 2.2.4 (2026-12-09)
+- New: `Docs/motion_reference/FP_MOTION_RULES.md`, distilled from the person's FP research guides 00-11. It covers grip anatomy (metacarpal cup, cascade, thumb opposition, trigger finger kept straight outside aim/fire), arm angles, the IK_Gun two-hand socket pattern, the weight beats and phase timelines per weapon and action (matchlock included). Every number was checked against JOINT_LIMITS, and section 0 lists where our limits win (supination 65-80 deg capped at 60 forearm + wrist, jab pronation 85 deg, pistol support cant 35-45 deg). `SOURCES.md` lists every bundle source and its licence.
+- New: 12 presets in `hand_poses_library.json` (32 total): Musket Stock-Wrist Grip (Ulnar), Trigger Finger Indexed, Forestock Cradle (Musket, Deep), C-Clamp Handguard, Ramrod Pinch-Draw, Paper Cartridge Pinch, Thumb Cock Pull, Bolt Handle Grasp, Pump Slide Grip, Grenade Spoon Grip, Saber Grip, Pull-Ring Hook. They were solved on SK_BV_FPArms because the SK_RuthArmsMH rig is on the unplugged F: drive. Both hands came out with 0 skin overlaps and 0 ROM violations. Each has an `arm` note (forearm roll, wrist deviation). The 20 existing presets are unchanged.
+- `solve_preset_library.py`: `--only "A,B"` (or `NEW`), `--merge` and `--rig-name`. These add or re-solve named presets without regenerating the library.
+- New: `motion_templates.json` (29 action templates: phase key times plus beats) and `motion_guard.py --beats <template>` (plus `--weapon-object`). The beat check looks for:
+  - a counter-move before the action;
+  - a snap into contact within `max_s` that then stops;
+  - a 3-15% overshoot then settle;
+  - a recoil kick of 0.08 s or less, with recovery 2.5-6x the kick.
+  The analysis is pure Python (`analyse_beats`), and SPEED and BEATS must both pass.
+- New test `tests/motion_beats_check.py`: a good synthetic clip passes every beat and a bad one fails every beat; every template is checked for form.
+- Clip catalogue: Pogle FP Melee (CC0) added, 9 first-person clips; it can be found with "... first person". The whoisEllie MIT FP rig was copied to `_library/Animations/` as the socket reference.
+- Study sheets for packs we may not ship (LESED, CuiGames) were added in `_reference/fp_motion_study/` (strips plus `timing.json`, no keys). FPSTP has no skeleton in the bundle, so it was not opened.
+
+## 2.2.3 (2026-12-09)
+- New: `grip_sequence` runs a list of pose commands (place the open hand, set the prop, squeeze the fingers, thumb)
+  as one gated change: only the finished pose is judged against the pose before the first step, with the same
+  limits, and every step rolls back on a fault. Gating each step refused every approach to a correct wrap grip,
+  because the open hand placed at the stock touches it before the fingers close (BlossomVolley B-59). Steps may be
+  marked `optional` (a failing optional step is skipped and reported).
+- New: `finger_to_point` (contact_solver) aims one finger's pad at a point on a prop face (index on a trigger):
+  spread / MCP / PIP searched inside the joint limits, self-contact poses skipped, then closed with close_to_contact;
+  reports the pad miss in mm.
+
+## 2.2.2 (2026-12-09)
+- Fix: `set_hand_transform` with `look_basis` applied one rotation delta from the current hand frame; the hand's rotation
+  rides the IK forearm, so once the elbow moved the result missed the asked frame by 25-75 deg (BlossomVolley B-59). It
+  now re-applies the remaining delta until the measured frame is within 0.3 deg (8 rounds max) and returns
+  `look_error_deg`.
+
+## 2.2.1 (2026-12-09)
+- Fix: the safety gate's prop mesh test (`_digit_vs_prop_mesh`) signed the distance by the nearest face's normal only.
+  Where the nearest feature is an edge or vertex (points far from the prop, props built from overlapping parts) the
+  sign flipped and a hand parked 1.3 m from a musket read as 1253 mm deep, blocking every prop and hand move
+  (BlossomVolley B-59). A point outside the prop's own box is now always outside, as in `tactile_physics`.
+
 ## 2.2.0 (2026-12-08)
 - `check_grip_contact` gains `orient` {palm_dir, thumb_dir, tol_deg, space}: the palm normal and the thumb side of the
   hand frame are compared with the asked directions (held prop's axes by default) and a miss fails with

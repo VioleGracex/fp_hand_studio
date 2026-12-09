@@ -1,7 +1,7 @@
 bl_info = {
     "name": "FP Hand Studio",
     "author": "Ouiki / Parsewave Pipeline",
-    "version": (2, 2, 0),
+    "version": (2, 2, 5),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar (N) > FP Hand Studio",
     "description": "Contact-solved 20-pose hand library, right-click per-finger presets, live Snap Thumb to Pinch, Interactive Collision Guard (blocks overlap & guides which finger to move), clamped wrist sliders, Unity gizmos, and 1-click UE5 FBX bake & export.",
@@ -412,18 +412,26 @@ def _digit_vs_prop_mesh(fk, prop_names, moving_digit=None):
         W = obj.matrix_world
         Wi = W.inverted()
         N3 = W.to_3x3().inverted().transposed()
+        # 2.1.1: a point outside the prop's own box can never be inside it. The face-normal sign is unreliable where the
+        # nearest feature is an edge or a vertex (far points, unions of overlapping parts): a hand parked 1.3 m from a
+        # musket read as 1253 mm deep and blocked every move (BlossomVolley B-59). Same rule as tactile_physics.
+        bbl = [Vector(c) for c in obj.bound_box]
+        bmn = Vector((min(v.x for v in bbl), min(v.y for v in bbl), min(v.z for v in bbl)))
+        bmx = Vector((max(v.x for v in bbl), max(v.y for v in bbl), max(v.z for v in bbl)))
         for d in hk.ALL_DIGITS:
             if moving_digit and moving_digit != d:
                 continue
             for a0, a1, ra, _ in fk["segments"][d]:
                 for i in range(7):
                     p = a0.lerp(a1, i / 6.0)
-                    loc, nrm, _idx, _dist = bvh.find_nearest(Wi @ p)
+                    pl = Wi @ p
+                    loc, nrm, _idx, _dist = bvh.find_nearest(pl)
                     if loc is None:
                         continue
                     lw = W @ loc
                     diff = p - lw
-                    sd = diff.length if diff.dot((N3 @ nrm).normalized()) >= 0.0 else -diff.length
+                    outside = any(pl[k] < bmn[k] or pl[k] > bmx[k] for k in range(3))
+                    sd = diff.length if (outside or diff.dot((N3 @ nrm).normalized()) >= 0.0) else -diff.length
                     ov = (ra - PROP_SOFT_PRESS_M) - sd
                     if ov > worst:
                         worst = ov
@@ -2213,7 +2221,7 @@ POSE_CHANGING_COMMANDS = {
     "snap_thumb_pinch", "set_hand_transform", "set_prop_transform", "set_finger_angles",
     "squeeze_to_contact", "solve_painted_grip",
 }
-CONTACT_SOLVER_COMMANDS = {"close_to_contact", "thumb_to_face", "rest_curl"}  # contact_solver.py (v2.1)
+CONTACT_SOLVER_COMMANDS = {"close_to_contact", "thumb_to_face", "rest_curl", "finger_to_point"}  # contact_solver.py (v2.1)
 POSE_CHANGING_COMMANDS |= CONTACT_SOLVER_COMMANDS
 GATE_WORSEN_MM = 0.2  # a fault already present may not grow by more than this
 
@@ -2324,6 +2332,8 @@ def _drop_snapshot(snapshot):
 def dispatch_mcp_command(cmd, args=None):
     """Run a command; pose-changing ones pass the safety gate or are rolled back and refused."""
     args = args or {}
+    if cmd == "grip_sequence":
+        return _grip_sequence(args)
     if cmd not in POSE_CHANGING_COMMANDS:
         return _dispatch_mcp_command_raw(cmd, args)
     ctx = bpy.context
@@ -2361,6 +2371,59 @@ def dispatch_mcp_command(cmd, args=None):
         }
     return res
 
+
+
+def _grip_sequence(args):
+    """Run several pose commands as ONE gated change (v2.2.3).
+
+    A wrap grip is reached through in-between poses (hand placed open, fingers then closed onto the prop) that may
+    touch the prop while the fingers are still straight; gating each step refused every approach to a correct grip.
+    Here only the finished pose is judged against the pose before the first step, with the same limits; on a fault
+    every step is rolled back. args: {"steps": [{"cmd": ..., "args": {...}}, ...], "frame": optional}"""
+    steps = list(args.get("steps") or [])
+    if not steps:
+        raise ValueError("grip_sequence needs 'steps'.")
+    for st in steps:
+        if st.get("cmd") not in POSE_CHANGING_COMMANDS:
+            raise ValueError(f"grip_sequence step '{st.get('cmd')}' is not a pose command.")
+    ctx = bpy.context
+    if args.get("frame") is not None:
+        ctx.scene.frame_set(int(args["frame"]))
+    rig = get_active_rig(ctx)
+    if not rig:
+        raise RuntimeError("No FP rig found.")
+    global _GUARD_BUSY
+    snapshot = _snapshot_pose(rig)
+    before = _pose_safety_state(rig)
+    results = []
+    _GUARD_BUSY = True
+    try:
+        for st in steps:
+            try:
+                r = _dispatch_mcp_command_raw(st["cmd"], dict(st.get("args") or {}))
+                results.append({"cmd": st["cmd"], "ok": True, "result": r if isinstance(r, (dict, list, str, int, float)) else str(r)})
+            except Exception as ex:
+                if st.get("optional"):
+                    results.append({"cmd": st["cmd"], "ok": False, "error": str(ex)[:200]})
+                    continue
+                raise
+            bpy.context.view_layer.update()
+        after = _pose_safety_state(rig)
+    except Exception:
+        _restore_pose(rig, snapshot)
+        raise
+    finally:
+        _GUARD_BUSY = False
+    faults = _pose_safety_faults(before, after)
+    if faults:
+        _restore_pose(rig, snapshot)
+        msg = "REFUSED 'grip_sequence': pose and keys rolled back. " + "; ".join(faults)
+        ctx.scene.fphs.last_status = msg[:250]
+        raise RuntimeError(msg)
+    _drop_snapshot(snapshot)
+    return {"steps": results, "safety_gate": {
+        s: {"self_overlap_mm": round(after[s]["self_mm"], 2), "prop_overlap_mm": round(after[s]["prop_mm"], 2),
+            "rom_violations": len(after[s]["rom"])} for s in ("l", "r") if s in after}}
 
 # ------------------------------------------------------------------ Shared MCP Command Dispatcher (Live + Headless)
 def _dispatch_mcp_command_raw(cmd, args=None):
@@ -2757,8 +2820,9 @@ def _dispatch_mcp_command_raw(cmd, args=None):
 
         pb.matrix = rig.matrix_world.inverted() @ new_w
         pb.scale = (1.0, 1.0, 1.0)
-
-        # Optional elbow pole placement (CTRL_Elbow_L/R) for forearm-first alignment!
+        look_iter = None
+        if "look_basis" in args and args["look_basis"] is not None:
+            look_iter = (F_t, P_t, target_pos)
         pb_pole = rig.pose.bones.get(f"CTRL_Elbow_{S}")
         if pb_pole:
             pole_target = None
@@ -2782,12 +2846,35 @@ def _dispatch_mcp_command_raw(cmd, args=None):
                 pb_pole.scale = (1.0, 1.0, 1.0)
 
         bpy.context.view_layer.update()
+        # 2.2.2: the hand's rotation rides the IK forearm (copy-rotation through the offset bone), so one delta from the
+        # current frame misses the asked basis by up to 70 deg once the elbow moves (BlossomVolley B-59). Re-apply the
+        # remaining delta until the measured hand frame matches (<0.3 deg) or 8 rounds pass.
+        look_err_deg = None
+        if look_iter is not None:
+            F_t, P_t, tpos = look_iter
+            for _it in range(8):
+                fk_w, _ = hk.get_hand_model(rig, side).fk_from_live_rig(use_world=True)
+                _, F_cur, S_cur, P_cur = fk_w["hand_frame"]
+                det_sign = 1.0 if F_cur.cross(S_cur).dot(P_cur) >= 0 else -1.0
+                S_t = P_t.cross(F_t).normalized() if det_sign > 0 else F_t.cross(P_t).normalized()
+                R_cur = Matrix((F_cur, S_cur, P_cur)).transposed()
+                R_tgt = Matrix((F_t, S_t, P_t)).transposed()
+                R_delta = R_tgt @ R_cur.inverted()
+                look_err_deg = math.degrees(R_delta.to_quaternion().angle)
+                if look_err_deg < 0.3:
+                    break
+                cw_ = rig.matrix_world @ pb.matrix
+                nw_ = (R_delta @ cw_.to_3x3()).to_4x4(); nw_.translation = tpos
+                pb.matrix = rig.matrix_world.inverted() @ nw_
+                pb.scale = (1.0, 1.0, 1.0)
+                bpy.context.view_layer.update()
         if save_key:
             key_all_controls(rig, scene.frame_current)
         res_w = rig.matrix_world @ pb.matrix
         return {
             "side": side,
             "world_pos_m": [round(v, 5) for v in res_w.translation],
+            "look_error_deg": None if look_err_deg is None else round(look_err_deg, 2),
             "clamped_reach": clamped_reach,
             "frame": scene.frame_current,
         }

@@ -27,6 +27,53 @@ def get_arg(flag, default):
 
 RIG_FBX = get_arg("--rig-fbx", "")  # required when this script is run directly
 OUT_JSON = get_arg("--out", os.path.join(STUDIO_DIR, "hand_poses_library.json"))
+# 2.2.4: --only "Name A,Name B" solves just those presets; --merge folds them into the existing --out file.
+ONLY = [s.strip() for s in get_arg("--only", "").split(",") if s.strip()]
+MERGE = "--merge" in argv
+RIG_NAME = get_arg("--rig-name", os.path.splitext(os.path.basename(RIG_FBX))[0] if RIG_FBX else "SK_RuthArmsMH")
+
+# ------------------------------------------------------------------ 2.2.4 presets (Docs/motion_reference/FP_MOTION_RULES.md)
+# Same tuple layout as SPECS: name, category, spread_ref, spreads (i,m,r,p), curls ((mcp,pip,dip) x4), thumb spec, contact.
+# Curls follow the cascade rule (index -> pinky about +4 deg per finger) and stay inside JOINT_LIMITS (MCP<=90, PIP<=100, DIP<=80).
+NEW_SPECS_V218 = [
+    ("Musket Stock-Wrist Grip (Ulnar)", "Hold", "closed", (-4, 0, 1, 3), ((30, 50, 30), (66, 78, 48), (70, 82, 52), (74, 84, 54)),
+     {"type": "cylinder_hold"}, {"mode": "trigger", "held_mm": 32.0}),
+    ("Trigger Finger Indexed (Off Trigger)", "Hold", "closed", (-2, 0, 0, 0), ((12, 14, 8), (66, 78, 48), (70, 82, 52), (74, 84, 54)),
+     {"type": "direct_thumb", "thumb": (4, 26, 20, 12, 8)}, {"mode": "trigger_indexed", "held_mm": 32.0}),
+    ("Forestock Cradle (Musket, Deep)", "Hold", "closed", (0, 0, 0, 0), ((52, 62, 38), (56, 66, 40), (60, 68, 42), (62, 70, 44)),
+     {"type": "direct_thumb", "thumb": (-8, 22, 16, 8, 6)}, {"mode": "forend", "held_mm": 38.0}),
+    ("C-Clamp Handguard", "Hold", "closed", (0, 0, 0, 0), ((50, 65, 40), (52, 66, 40), (54, 68, 42), (56, 68, 42)),
+     {"type": "direct_thumb", "thumb": (30, 6, 8, 6, 4)}, {"mode": "c_clamp", "held_mm": 40.0}),
+    ("Ramrod Pinch-Draw", "Precision", "closed", (-2, 0, 1, 2), ((44, 52, 34), (48, 56, 36), (70, 82, 54), (76, 86, 58)),
+     {"type": "tripod", "gap_m": 0.0100}, {"mode": "tripod_pinch", "held_mm": 10.0}),
+    ("Paper Cartridge Pinch", "Precision", "closed", (-3, 0, 0, 0), ((40, 48, 36), (60, 76, 52), (70, 86, 58), (74, 88, 60)),
+     {"type": "tip_to_tip", "gap_m": 0.0120, "pulp": 0.45, "flat": True}, {"mode": "held_pinch", "held_mm": 12.0}),
+    ("Thumb Cock Pull (Hammer)", "Action", "closed", (-5, 0, 0, 0), ((24, 46, 26), (68, 78, 50), (72, 82, 54), (76, 84, 56)),
+     {"type": "direct_thumb", "thumb": (20, 10, 14, 40, 30)}, {"mode": "thumb_hook", "held_mm": 32.0}),
+    ("Bolt Handle Grasp", "Precision", "closed", (-2, 0, 1, 2), ((46, 54, 36), (50, 58, 38), (62, 72, 46), (68, 78, 50)),
+     {"type": "tripod", "gap_m": 0.0180}, {"mode": "tripod_pinch", "held_mm": 18.0}),
+    ("Pump Slide Grip", "Hold", "closed", (0, 0, 0, 0), ((48, 60, 36), (52, 64, 38), (56, 66, 40), (60, 68, 42)),
+     {"type": "direct_thumb", "thumb": (-4, 26, 20, 10, 8)}, {"mode": "forend", "held_mm": 45.0}),
+    ("Grenade Spoon Grip", "Hold", "closed", (-6, 0, 5, 10), ((48, 60, 40), (52, 64, 42), (56, 66, 44), (58, 68, 46)),
+     {"type": "direct_thumb", "thumb": (-6, 22, 24, 20, 20)}, {"mode": "sphere", "held_mm": 60.0}),
+    ("Saber Grip (Thumb on Spine)", "Hold", "closed", (0, 0, 0, 0), ((56, 70, 44), (60, 74, 46), (64, 78, 48), (68, 80, 50)),
+     {"type": "direct_thumb", "thumb": (6, 30, 22, 4, 2)}, {"mode": "saber", "held_mm": 26.0}),
+    ("Pull-Ring Hook (Index)", "Action", "closed", (0, 0, 0, 0), ((30, 75, 65), (60, 74, 48), (66, 80, 52), (70, 82, 54)),
+     {"type": "direct_thumb", "thumb": (8, 18, 14, 10, 8)}, {"mode": "ring_hook", "held_mm": 22.0}),
+]
+
+# Arm and wrist guidance per preset (applied by the animator / IK, not by the finger solver). Degrees.
+# Forearm roll + wrist roll together never pass 60 (JOINT_LIMITS); extra supination comes from upper-arm roll.
+ARM_NOTES_V218 = {
+    "Musket Stock-Wrist Grip (Ulnar)": {"forearm_pronation": 20, "ulnar_deviation": 26, "note": "fingers wrap under the narrow stock wrist; bore in line with forearm"},
+    "Trigger Finger Indexed (Off Trigger)": {"forearm_pronation": 20, "ulnar_deviation": 14, "note": "idle/sprint/reload: index straight along the frame above the guard"},
+    "Forestock Cradle (Musket, Deep)": {"forearm_supination": 45, "wrist_roll": 15, "upperarm_external_roll": 15, "note": "palm under the stock, 45-55 cm ahead of the firing hand"},
+    "C-Clamp Handguard": {"forearm_pronation": 18, "note": "thumb over the top rail pointing forward"},
+    "Pump Slide Grip": {"forearm_supination": 45, "wrist_roll": 15, "upperarm_external_roll": 10, "note": "hand socket parented to the pump bone"},
+    "Grenade Spoon Grip": {"note": "fingers clamp the spoon; thumb high on the spoon shoulder"},
+    "Saber Grip (Thumb on Spine)": {"ulnar_deviation": 15, "note": "blade angled about 30 deg forward"},
+    "Pull-Ring Hook (Index)": {"forearm_supination": 25, "note": "twist then yank 12 cm in 0.10 s"},
+}
 
 
 # ------------------------------------------------------------------ Mesh Topology & Real-Skin BVH Audit
@@ -454,6 +501,14 @@ def build_all_20_presets(rig, mesh):
          {"type": "direct_thumb", "thumb": (-24, 10, 6, 2, 2)}, {"mode": "spread"}),
     ]
 
+    SPECS = SPECS + NEW_SPECS_V218
+    only = [n for x in ONLY for n in ([s[0] for s in NEW_SPECS_V218] if x == "NEW" else [x])]
+    if only:
+        SPECS = [s for s in SPECS if s[0] in only]
+        missing = sorted(set(only) - {s[0] for s in SPECS})
+        if missing:
+            raise SystemExit(f"--only names not in SPECS: {missing}")
+
     lib_poses = {}
     for name, cat, sp_ref, spreads, curls, tspec, contact_meta in SPECS:
         rig_solved = {}
@@ -549,19 +604,35 @@ def build_all_20_presets(rig, mesh):
             "contact": contact_meta,
             "fingers": r_sol["fingers"],
             "thumb": r_sol["thumb"],
-            "rig_solved": {"SK_RuthArmsMH": rig_solved},
+            "rig_solved": {RIG_NAME: rig_solved},
         }
+        if name in ARM_NOTES_V218:
+            lib_poses[name]["arm"] = ARM_NOTES_V218[name]
         q_l, q_r = rig_solved["l"]["qa"], rig_solved["r"]["qa"]
         print(
             f"SOLVED {name:34s} | L: ovlp={q_l['bvh_overlap_pairs']} rom={q_l['rom_violations']} gap={q_l['pinch_gap_mm']}"
             f" | R: ovlp={q_r['bvh_overlap_pairs']} rom={q_r['rom_violations']} gap={q_r['pinch_gap_mm']}"
         )
 
+    if MERGE and os.path.isfile(OUT_JSON):
+        # 2.2.4: add or re-solve only the named presets; every other entry stays byte-identical in value.
+        with open(OUT_JSON, encoding="utf-8") as f:
+            out_data = json.load(f)
+        for pname, entry in lib_poses.items():
+            old = out_data["poses"].get(pname)
+            if old is None:
+                out_data["poses"][pname] = entry
+            else:
+                old.setdefault("rig_solved", {})[RIG_NAME] = entry["rig_solved"][RIG_NAME]
+        with open(OUT_JSON, "w", encoding="utf-8") as f:
+            json.dump(out_data, f, indent=2)
+        print(f"MERGED {len(lib_poses)} presets solved on {RIG_NAME} -> {OUT_JSON} ({len(out_data['poses'])} total)")
+        return
     out_data = {
         "version": 3,
         "frame_convention": "anatomical_v3",
         "limits_source": "TideInHerMirror/Tools/hand_limits.py",
-        "solved_on_rig": "SK_RuthArmsMH",
+        "solved_on_rig": RIG_NAME,
         "poses": lib_poses,
     }
     os.makedirs(os.path.dirname(OUT_JSON), exist_ok=True)

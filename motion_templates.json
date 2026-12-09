@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "source": "Docs/motion_reference/FP_MOTION_RULES.md section 5 (person's research guides 01-11, checked against JOINT_LIMITS)",
+  "how": "phases = where keys go (seconds). beats = what motion_guard.py --beats checks. All times scale to the real clip length. Tracks: weapon (IK_Gun / weapon root or --weapon-object), hand_r, hand_l. signal pos = metres, rot = degrees.",
+  "templates": {
+    "pistol_fire": {
+      "duration": 0.35,
+      "phases": [["press", 0.0, 0.03], ["muzzle_flip_peak", 0.03, 0.08], ["slide_return", 0.08, 0.22], ["dip_below_idle", 0.22, 0.28], ["settle", 0.28, 0.35]],
+      "beats": [{"type": "recoil", "label": "muzzle flip", "track": "weapon", "signal": "rot", "window": [0.0, 0.35], "kick_max_s": 0.06}]
+    },
+    "rifle_fire": {
+      "duration": 0.45,
+      "phases": [["kick", 0.0, 0.05], ["recover", 0.05, 0.38], ["settle", 0.38, 0.45]],
+      "beats": [{"type": "recoil", "label": "shoulder kick", "track": "weapon", "signal": "rot", "window": [0.0, 0.45], "kick_max_s": 0.06}]
+    },
+    "musket_fire": {
+      "duration": 0.75,
+      "phases": [["trigger_press", 0.0, 0.03], ["lock_delay", 0.03, 0.10], ["heavy_kick", 0.10, 0.16], ["rolling_recover", 0.16, 0.65], ["settle", 0.65, 0.75]],
+      "beats": [{"type": "recoil", "label": "heavy roll", "track": "weapon", "signal": "rot", "window": [0.09, 0.75], "kick_max_s": 0.08}]
+    },
+    "pistol_reload_tactical": {
+      "duration": 1.65,
+      "phases": [["break_grip_tilt", 0.0, 0.20], ["mag_drop_reach", 0.20, 0.45], ["fresh_mag_up", 0.45, 0.90], ["insert_snap", 0.90, 1.15], ["regrip_settle", 1.15, 1.65]],
+      "beats": [
+        {"type": "anticipation", "label": "dip before tilt", "track": "weapon", "signal": "rot", "window": [0.0, 0.06], "main": [0.06, 0.20]},
+        {"type": "contact", "label": "mag seat", "track": "hand_l", "signal": "pos", "window": [1.00, 1.12], "max_s": 0.07},
+        {"type": "settle", "label": "back to idle", "track": "weapon", "signal": "rot", "window": [1.45, 1.65]}
+      ]
+    },
+    "pistol_reload_empty": {
+      "duration": 2.05,
+      "phases": [["break_grip_tilt", 0.0, 0.20], ["mag_drop_reach", 0.20, 0.45], ["fresh_mag_up", 0.45, 0.90], ["insert_snap", 0.90, 1.15], ["slide_release", 1.15, 1.45], ["regrip_settle", 1.45, 2.05]],
+      "beats": [
+        {"type": "contact", "label": "mag seat", "track": "hand_l", "signal": "pos", "window": [1.00, 1.12], "max_s": 0.07},
+        {"type": "settle", "label": "back to idle", "track": "weapon", "signal": "rot", "window": [1.85, 2.05]}
+      ]
+    },
+    "revolver_hammer_cock": {
+      "duration": 0.28,
+      "phases": [["thumb_up_back", 0.0, 0.08], ["hook_pull", 0.08, 0.18], ["thumb_return", 0.18, 0.28]],
+      "beats": []
+    },
+    "revolver_speedloader": {
+      "duration": 2.30,
+      "phases": [["latch_tilt", 0.0, 0.25], ["swing_out_eject", 0.25, 0.50], ["level_retrieve", 0.50, 0.85], ["align_pause_seat", 0.85, 1.45], ["discard_close_snap", 1.45, 1.85], ["regrip_settle", 1.85, 2.30]],
+      "beats": [{"type": "settle", "label": "back to idle", "track": "weapon", "signal": "rot", "window": [2.10, 2.30]}]
+    },
+    "rifle_reload_ar_empty": {
+      "duration": 2.15,
+      "phases": [["cant_release", 0.0, 0.20], ["drop_reach", 0.20, 0.55], ["grab_align", 0.55, 1.10], ["insert_seat", 1.10, 1.35], ["bolt_catch_slap", 1.35, 1.70], ["regrip_settle", 1.70, 2.15]],
+      "beats": [
+        {"type": "contact", "label": "mag drive", "track": "hand_l", "signal": "pos", "window": [1.15, 1.30], "max_s": 0.07},
+        {"type": "settle", "label": "back to idle", "track": "weapon", "signal": "rot", "window": [1.95, 2.15]}
+      ]
+    },
+    "rifle_reload_ak_rock": {
+      "duration": 2.45,
+      "phases": [["paddle_strip", 0.0, 0.35], ["fresh_mag", 0.35, 1.00], ["hook_front_lug", 1.00, 1.20], ["rock_lock", 1.20, 1.45], ["charging_handle", 1.45, 2.00], ["return_settle", 2.00, 2.45]],
+      "beats": [{"type": "settle", "label": "back to idle", "track": "weapon", "signal": "rot", "window": [2.25, 2.45]}]
+    },
+    "smg_reload_slap": {
+      "duration": 1.95,
+      "phases": [["lock_handle", 0.0, 0.28], ["strip_mag", 0.28, 0.55], ["insert_mag", 0.55, 1.10], ["raise_open_hand", 1.10, 1.25], ["slap", 1.25, 1.33], ["regrip_settle", 1.50, 1.95]],
+      "beats": [{"type": "contact", "label": "the slap", "track": "hand_l", "signal": "pos", "window": [1.22, 1.34], "max_s": 0.07}]
+    },
+    "shotgun_pump": {
+      "duration": 0.50,
+      "phases": [["recoil_settle", 0.0, 0.12], ["pull_back", 0.12, 0.26], ["rear_dwell", 0.26, 0.30], ["push_forward", 0.30, 0.42], ["settle", 0.42, 0.50]],
+      "beats": []
+    },
+    "shotgun_shell_insert_loop": {
+      "duration": 0.42,
+      "phases": [["shell_up", 0.0, 0.16], ["thumb_push_click", 0.16, 0.30], ["hand_back", 0.30, 0.42]],
+      "beats": []
+    },
+    "bolt_cycle": {
+      "duration": 1.05,
+      "phases": [["break_reach", 0.0, 0.18], ["lift_bolt", 0.18, 0.32], ["pull_back", 0.32, 0.52], ["rear_dwell", 0.52, 0.58], ["push_forward", 0.58, 0.76], ["lock_down", 0.76, 0.88], ["regrip", 0.88, 1.05]],
+      "beats": []
+    },
+    "musket_reload_fast": {
+      "duration": 2.90,
+      "phases": [["tilt_prime", 0.0, 0.50], ["muzzle_up_pour_ball", 0.50, 1.30], ["draw_ramrod", 1.30, 1.65], ["ram_home", 1.65, 1.95], ["ramrod_back", 1.95, 2.25], ["shoulder_cock", 2.25, 2.90]],
+      "beats": [
+        {"type": "contact", "label": "ram down-stroke", "track": "hand_l", "signal": "pos", "window": [1.70, 1.90], "max_s": 0.15},
+        {"type": "settle", "label": "back at the shoulder", "track": "weapon", "signal": "rot", "window": [2.70, 2.90]}
+      ]
+    },
+    "matchlock_fire": {
+      "duration": 0.80,
+      "phases": [["trigger_press_serpentine_dips", 0.0, 0.05], ["pan_flash_lock_delay", 0.05, 0.12], ["heavy_kick", 0.12, 0.18], ["rolling_recover_smoke", 0.18, 0.70], ["settle", 0.70, 0.80]],
+      "beats": [{"type": "recoil", "label": "heavy roll", "track": "weapon", "signal": "rot", "window": [0.11, 0.80], "kick_max_s": 0.08}]
+    },
+    "pickup": {
+      "duration": 0.85,
+      "phases": [["anticipation_open", 0.0, 0.12], ["curved_reach", 0.12, 0.35], ["contact_close_attach", 0.35, 0.45], ["retract", 0.45, 0.85]],
+      "beats": [
+        {"type": "anticipation", "label": "dip and open", "track": "hand_r", "signal": "pos", "window": [0.0, 0.12], "main": [0.12, 0.35]},
+        {"type": "settle", "label": "into carry", "track": "hand_r", "signal": "pos", "window": [0.65, 0.85]}
+      ]
+    },
+    "inspect": {
+      "duration": 2.0,
+      "phases": [["bring_up", 0.0, 0.40], ["turn_out", 0.40, 0.70], ["hold_a", 0.70, 1.00], ["turn_in", 1.00, 1.30], ["hold_b", 1.30, 1.60], ["return", 1.60, 2.0]],
+      "beats": []
+    },
+    "grenade_prep": {
+      "duration": 0.85,
+      "phases": [["raise_spoon_grip", 0.0, 0.22], ["hook_twist_pull_pin", 0.22, 0.50], ["to_windup", 0.50, 0.85]],
+      "beats": []
+    },
+    "throw_overhand": {
+      "duration": 0.75,
+      "phases": [["windup", 0.0, 0.18], ["whip", 0.18, 0.28], ["release", 0.28, 0.32], ["follow_through", 0.32, 0.75]],
+      "beats": [{"type": "anticipation", "label": "wind-up back", "track": "hand_r", "signal": "pos", "window": [0.0, 0.18], "main": [0.18, 0.30]}]
+    },
+    "throw_underhand": {
+      "duration": 0.65,
+      "phases": [["drop_windup", 0.0, 0.18], ["pendulum_release", 0.18, 0.32], ["follow_through", 0.32, 0.65]],
+      "beats": [{"type": "anticipation", "label": "drop back", "track": "hand_r", "signal": "pos", "window": [0.0, 0.18], "main": [0.18, 0.32]}]
+    },
+    "jab": {
+      "duration": 0.42,
+      "phases": [["micro_dip", 0.0, 0.05], ["snap_out", 0.05, 0.14], ["retract_combo_window", 0.14, 0.42]],
+      "beats": [{"type": "anticipation", "label": "micro dip", "track": "hand_l", "signal": "pos", "window": [0.0, 0.06], "main": [0.06, 0.14]}]
+    },
+    "cross_hook": {
+      "duration": 0.60,
+      "phases": [["windup", 0.0, 0.14], ["strike", 0.14, 0.26], ["recover", 0.26, 0.60]],
+      "beats": [{"type": "anticipation", "label": "pull back", "track": "hand_r", "signal": "pos", "window": [0.0, 0.14], "main": [0.14, 0.26]}]
+    },
+    "blade_slash": {
+      "duration": 0.55,
+      "phases": [["windup_upper_right", 0.0, 0.15], ["whip_across", 0.15, 0.26], ["recover", 0.26, 0.55]],
+      "beats": [{"type": "anticipation", "label": "wind-up", "track": "hand_r", "signal": "pos", "window": [0.0, 0.15], "main": [0.15, 0.26]}]
+    },
+    "heavy_swing_two_hand": {
+      "duration": 0.85,
+      "phases": [["windup_shoulder", 0.0, 0.25], ["swing", 0.25, 0.40], ["follow_through_recover", 0.40, 0.85]],
+      "beats": [{"type": "anticipation", "label": "wind-up", "track": "hand_r", "signal": "pos", "window": [0.0, 0.25], "main": [0.25, 0.40]}]
+    },
+    "button_press": {
+      "duration": 0.50,
+      "phases": [["rise", 0.0, 0.16], ["poke_dwell", 0.16, 0.24], ["rebound_return", 0.24, 0.50]],
+      "beats": [{"type": "contact", "label": "poke", "track": "hand_r", "signal": "pos", "window": [0.16, 0.22], "max_s": 0.06}]
+    },
+    "lever_pull": {
+      "duration": 0.75,
+      "phases": [["reach_lock", 0.0, 0.20], ["pull_arc", 0.20, 0.48], ["bottom_stop", 0.48, 0.54], ["release_retract", 0.54, 0.75]],
+      "beats": []
+    },
+    "door_handle": {
+      "duration": 0.70,
+      "phases": [["reach_wrap", 0.0, 0.18], ["press_handle_45deg", 0.18, 0.34], ["push_or_pull", 0.34, 0.52], ["release_return", 0.52, 0.70]],
+      "beats": []
+    },
+    "ladder_two_rungs": {
+      "duration": 0.80,
+      "phases": [["right_pulls_left_arcs", 0.0, 0.20], ["left_grips", 0.20, 0.40], ["left_pulls_right_arcs", 0.40, 0.60], ["right_grips", 0.60, 0.80]],
+      "beats": []
+    },
+    "syringe": {
+      "duration": 1.30,
+      "phases": [["draw_ready", 0.0, 0.28], ["insert_snap", 0.28, 0.55], ["press_plunger", 0.55, 0.95], ["withdraw", 0.95, 1.30]],
+      "beats": []
+    }
+  }
+}

@@ -48,6 +48,12 @@ Look for: air gaps, anything passing through the item, the other hand or scene, 
 
 For a quick look: `render_hand_preview` with `angle` = `fp`, `palm`, `side` or `three_quarter`.
 
+## Motion rules and timing (2.2.4)
+- Read `_tools/fp_hand_studio/Docs/motion_reference/FP_MOTION_RULES.md` before keying any FP action. It covers grip anatomy (metacarpal cup, finger cascade, thumb opposition, trigger finger kept straight outside aim/fire), arm angles, the IK_Gun two-hand socket pattern, the weight beats and phase timelines per weapon and action. Section 0 lists where our joint limits override the research numbers.
+- New presets: Musket Stock-Wrist Grip, Trigger Finger Indexed, Forestock Cradle (Musket), C-Clamp, Ramrod Pinch-Draw, Paper Cartridge Pinch, Thumb Cock Pull, Bolt Handle Grasp, Pump Slide Grip, Grenade Spoon Grip, Saber Grip, Pull-Ring Hook. Each has an `arm` note (forearm roll and wrist deviation) for the IK pose.
+- Put keys at the phase times in `_tools/fp_hand_studio/motion_templates.json`, scaled to your clip length. After baking, run `python motion_guard.py --blend <file> --start A --end B --beats <template>`. It checks the counter-move before the action, a fast snap into contact that stops, a 3-15% overshoot then settle, and the recoil kick vs recovery. It passes only when SPEED and BEATS both pass.
+- Learning from clips we may not ship (`_reference/fp_motion_study/`): watch the strips and use `timing.json`, then key our own motion. Never import, retarget or copy their keys or files. Shippable FP clips: `clip_search.py "<action> first person"` (Pogle FP Melee CC0).
+
 ## Animated clips
 - Key poses with `save_keyframe`. After keying, run `motion_guard.unwrap_action_eulers(action)` in Blender to stop 360° spins.
 - Speed check on every frame (needs the saved file; mark deliberate fast beats with `--fast`):

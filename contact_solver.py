@@ -276,6 +276,48 @@ def rest_curl(rig, side, fingers, avoid_props=None, step_deg=STEP_DEG, keyframe=
     return {"side": side, "fingers": out}
 
 
+def finger_to_point(rig, side, finger, target_prop_name, point_world, normal_world, extra_held=None, keyframe=False):
+    """Aim one finger's pad at a point on a prop face (v2.2.3), e.g. the index on a trigger.
+
+    Searches spread / MCP / PIP inside hand_kinematics.LIMITS (DIP tendon-coupled to the PIP) for the pad closest to
+    the point with the pad facing into the face, skipping poses that push the finger into another digit or the palm,
+    then closes the finger to contact with close_to_contact. Reports the remaining pad miss in mm."""
+    side, finger = side.lower(), finger.lower()
+    if finger not in hk.FINGERS:
+        raise ValueError(f"finger_to_point takes a finger, not '{finger}' (thumb: thumb_to_face).")
+    m = hk.get_hand_model(rig, side)
+    tgt = Vector(point_world)
+    n = Vector(normal_world).normalized()
+    a0 = read_angles(m, finger)
+    lo_m, hi_m = _limits(finger, "mcp")
+    lo_p, hi_p = _limits(finger, "pip")
+    best = None
+    for sp in (a0["spread"] - 10.0, a0["spread"] - 5.0, a0["spread"], a0["spread"] + 5.0, a0["spread"] + 10.0):
+        for mcp in range(int(max(lo_m, 0)), int(hi_m) + 1, 6):
+            for pip in range(int(max(lo_p, 0)), int(hi_p) + 1, 8):
+                a = dict(a0, spread=sp, mcp=float(mcp), pip=float(pip),
+                         dip=hk.clamp(pip * 0.66, *_limits(finger, "dip")))
+                write_digit(rig, m, side, finger, a)
+                ov, _who = self_overlap_mm(m, finger)
+                if ov > SELF_MAX_MM:
+                    continue
+                fk, _ = m.fk_from_live_rig(use_world=True)
+                d = (fk["pad_p"][finger] - tgt).length * 1000.0
+                sc = d - 6.0 * fk["pad_n"][finger].dot(-n)
+                if best is None or sc < best[0]:
+                    best = (sc, a, d)
+    if best is None:
+        write_digit(rig, m, side, finger, a0)
+        raise RuntimeError(f"finger_to_point: every pose of the {finger} hits another digit or the palm.")
+    write_digit(rig, m, side, finger, best[1])
+    rep = close_to_contact(rig, side, finger, target_prop_name, extra_held=extra_held, keyframe=keyframe)
+    fk, _ = m.fk_from_live_rig(use_world=True)
+    if keyframe:
+        write_digit(rig, m, side, finger, read_angles(m, finger), keyframe=True)
+    return {"finger": finger, "pad_miss_mm": round((fk["pad_p"][finger] - tgt).length * 1000.0, 1),
+            "angles": {k: round(v, 1) for k, v in read_angles(m, finger).items()}, "close": rep}
+
+
 def dispatch(rig, cmd, args):
     """Entry point used by the addon's dispatch_mcp_command (which applies the safety gate)."""
     side = str(args.get("side", "r")).lower()
@@ -287,6 +329,9 @@ def dispatch(rig, cmd, args):
     if cmd == "thumb_to_face":
         return thumb_to_face(rig, side, args.get("target_prop_name"), args["point_world"], args["normal_world"],
                              extra_held=args.get("extra_held"), gap_mm=float(args.get("gap_mm", 0.3)), keyframe=key)
+    if cmd == "finger_to_point":
+        return finger_to_point(rig, side, str(args.get("finger", "index")), args.get("target_prop_name"),
+                               args["point_world"], args["normal_world"], extra_held=args.get("extra_held"), keyframe=key)
     if cmd == "rest_curl":
         return rest_curl(rig, side, args.get("fingers") or ["ring", "pinky"], avoid_props=args.get("avoid_props"),
                          step_deg=float(args.get("step_deg", STEP_DEG)), keyframe=key)

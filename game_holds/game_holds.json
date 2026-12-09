@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "note": "Real holds made with the studio inside a game. status: finished | unfinished_good_enough | rejected",
+  "holds": [
+    {
+      "name": "BlossomVolley Matchlock (two-hand musket)",
+      "folder": "BlossomVolley_Matchlock",
+      "status": "unfinished_good_enough",
+      "rig": "SK_BV_FPArms",
+      "grips": {"r": "stock wrist + trigger index straight", "l": "fore-end cradle, palm up"},
+      "motion": "procedural in BVGunner.cpp: hip carry, ADS 0.22 s SmoothStep, cheek raise, kick, re-shoulder dip, wall pull-back, throw/grab",
+      "missing": ["keyed reload/ramrod/prime/cock clips", "fingers baked rigid in one mesh", "left thumb covers the sight centre", "no audit sheet of the final pose"],
+      "cards": ["B-23", "B-37", "B-42", "B-51", "B-59", "B-73"],
+      "date": "2026-12-09"
+    }
+  ]
+}

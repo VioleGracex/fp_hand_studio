@@ -244,6 +244,195 @@ def audit_motion_speed(
     }
 
 
+# ------------------------------------------------------------------ 2.2.4 beat check (FP_MOTION_RULES.md section 4)
+# The analysis is pure Python on (time, vec3) samples so it can be tested without Blender.
+# pos samples are metres; rot samples are a rotation vector in degrees relative to the first frame.
+TEMPLATES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "motion_templates.json")
+BEAT_MIN_MOVE = {"pos": 0.003, "rot": 0.5}      # below this a window "did not move"
+
+
+def _sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _len(a):
+    return math.sqrt(_dot(a, a))
+
+
+def _at(samples, t):
+    """Linear sample of a (t, vec) list at time t (clamped)."""
+    if t <= samples[0][0]:
+        return samples[0][1]
+    for (ta, va), (tb, vb) in zip(samples, samples[1:]):
+        if ta <= t <= tb:
+            k = 0.0 if tb == ta else (t - ta) / (tb - ta)
+            return tuple(va[i] + (vb[i] - va[i]) * k for i in range(3))
+    return samples[-1][1]
+
+
+def _window(samples, t0, t1):
+    """Samples inside [t0, t1] plus the interpolated end points, so short windows between frames still count."""
+    inner = [(t, v) for t, v in samples if t0 + 1e-9 < t < t1 - 1e-9]
+    return [(t0, _at(samples, t0))] + inner + [(t1, _at(samples, t1))]
+
+
+def beat_anticipation(samples, w, main, signal="pos"):
+    """A small counter-move inside w before the main move (main = [t_a, t_b])."""
+    d = _sub(_at(samples, main[1]), _at(samples, main[0]))
+    dl = _len(d)
+    if dl < BEAT_MIN_MOVE[signal]:
+        return {"passed": None, "why": "main move too small to judge"}
+    dn = (d[0] / dl, d[1] / dl, d[2] / dl)
+    p0 = _at(samples, w[0])
+    back = min((_dot(_sub(v, p0), dn) for _, v in _window(samples, w[0], w[1])), default=0.0)
+    need = max(BEAT_MIN_MOVE[signal] * 0.5, 0.02 * dl)
+    return {"passed": back <= -need, "counter_move": round(-back, 4), "need": round(need, 4),
+            "why": "" if back <= -need else "no counter-move before the main move"}
+
+
+def beat_contact(samples, w, max_s=0.07, fps=30.0, signal="pos"):
+    """The move inside w reaches contact fast: 10%..90% of its travel within max_s (+1 frame)."""
+    p0, p1 = _at(samples, w[0]), _at(samples, w[1])
+    d = _sub(p1, p0)
+    dl = _len(d)
+    if dl < BEAT_MIN_MOVE[signal]:
+        return {"passed": False, "why": "nothing moved in the contact window"}
+    dn = (d[0] / dl, d[1] / dl, d[2] / dl)
+    t10 = t90 = None
+    for t, v in _window(samples, w[0], w[1]):
+        f = _dot(_sub(v, p0), dn) / dl
+        if t10 is None and f >= 0.1:
+            t10 = t
+        if t90 is None and f >= 0.9:
+            t90 = t
+    dur = (t90 - t10) if (t10 is not None and t90 is not None) else None
+    fast = dur is not None and dur <= max_s + 1.0 / fps + 1e-6
+    # A snap stops at contact: speed over the 2 frames after the window <= 25% of the window's peak speed.
+    win = _window(samples, w[0], w[1])
+    peak = max((_len(_sub(vb, va)) / max(tb - ta, 1e-6) for (ta, va), (tb, vb) in zip(win, win[1:])), default=0.0)
+    after = _len(_sub(_at(samples, w[1] + 2.0 / fps), p1)) / (2.0 / fps)
+    stops = peak > 0 and after <= 0.25 * peak
+    ok = fast and stops
+    why = "" if ok else ("contact is reached too slowly (no snap)" if not fast else "no stop at contact: the move carries on")
+    return {"passed": ok, "snap_s": None if dur is None else round(dur, 3), "max_s": max_s,
+            "after_speed_ratio": round(after / peak, 2) if peak > 0 else None, "why": why}
+
+
+def beat_settle(samples, w, lo=0.03, hi=0.15, approach_s=0.15, signal="pos"):
+    """Arrive, overshoot by lo..hi of the approach, settle back by the window end."""
+    p_end = _at(samples, w[1])
+    d = _sub(p_end, _at(samples, w[0] - approach_s))
+    dl = _len(d)
+    if dl < BEAT_MIN_MOVE[signal]:
+        return {"passed": None, "why": "no approach into the pose to judge"}
+    dn = (d[0] / dl, d[1] / dl, d[2] / dl)
+    ov = max((_dot(_sub(v, p_end), dn) for _, v in _window(samples, w[0], w[1])), default=0.0) / dl
+    ok = lo <= ov <= hi
+    why = "" if ok else ("no overshoot: the pose stops dead" if ov < lo else "overshoot too big: it wobbles")
+    return {"passed": ok, "overshoot": round(ov, 3), "range": [lo, hi], "why": why}
+
+
+def beat_recoil(samples, w, ratio_lo=2.5, ratio_hi=6.0, kick_max_s=0.08):
+    """Sharp kick (peak within kick_max_s) and a recovery 3-5x longer (2.5..6 accepted)."""
+    p0 = _at(samples, w[0])
+    win = _window(samples, w[0], w[1])
+    if len(win) < 3:
+        return {"passed": None, "why": "window shorter than 3 samples"}
+    mags = [(t, _len(_sub(v, p0))) for t, v in win]
+    tp, mp = max(mags, key=lambda x: x[1])
+    if mp <= 1e-6:
+        return {"passed": False, "why": "no recoil movement"}
+    kick = tp - w[0]
+    rec = next((t - tp for t, m in mags if t > tp and m <= 0.1 * mp), None)
+    if rec is None or kick <= 0:
+        return {"passed": False, "kick_s": round(kick, 3), "why": "does not recover inside the window"}
+    ratio = rec / kick
+    ok = kick <= kick_max_s + 1e-6 and ratio_lo <= ratio <= ratio_hi
+    why = "" if ok else ("kick too slow" if kick > kick_max_s else f"recovery/kick ratio {ratio:.1f} outside {ratio_lo}-{ratio_hi}")
+    return {"passed": ok, "kick_s": round(kick, 3), "recovery_s": round(rec, 3), "ratio": round(ratio, 2), "why": why}
+
+
+def analyse_beats(tracks, template, clip_s, fps=30.0):
+    """tracks: {track_name: {"pos": [(t, vec)], "rot": [(t, vec)]}}. Template times are scaled to clip_s."""
+    k = clip_s / float(template["duration"]) if template.get("duration") else 1.0
+    results = []
+    for b in template.get("beats", []):
+        sig = b.get("signal", "pos")
+        tr = tracks.get(b.get("track", "weapon"))
+        name = f"{b['type']} {b.get('label', '')}".strip()
+        if not tr or not tr.get(sig):
+            results.append({"beat": name, "passed": None, "why": f"track {b.get('track')} not found"})
+            continue
+        s = tr[sig]
+        w = (b["window"][0] * k, b["window"][1] * k)
+        if b["type"] == "anticipation":
+            r = beat_anticipation(s, w, (b["main"][0] * k, b["main"][1] * k), sig)
+        elif b["type"] == "contact":
+            r = beat_contact(s, w, b.get("max_s", 0.07), fps, sig)
+        elif b["type"] == "settle":
+            r = beat_settle(s, w, b.get("lo", 0.03), b.get("hi", 0.15), signal=sig)
+        elif b["type"] == "recoil":
+            r = beat_recoil(s, w, b.get("ratio_lo", 2.5), b.get("ratio_hi", 6.0), b.get("kick_max_s", 0.08))
+        else:
+            r = {"passed": None, "why": f"unknown beat type {b['type']}"}
+        r["beat"] = name
+        r["window_s"] = [round(w[0], 3), round(w[1], 3)]
+        results.append(r)
+    judged = [r for r in results if r["passed"] is not None]
+    return {"passed": bool(judged) and all(r["passed"] for r in judged), "judged": len(judged),
+            "skipped": len(results) - len(judged), "beats": results}
+
+
+TRACK_BONES = {
+    "weapon": ("IK_Gun", "ik_hand_gun", "weapon_root", "Weapon", "gun_root", "root_gun"),
+    "hand_r": ("hand_r", "CTRL_Hand_R", "Wrist.R", "hand.R"),
+    "hand_l": ("hand_l", "CTRL_Hand_L", "Wrist.L", "hand.L"),
+}
+
+
+def sample_tracks_blender(rig, f0, f1, fps, weapon_object=""):
+    """Bake world pos (m) and rotation vector (deg, relative to frame f0) for each track found."""
+    scene = bpy.context.scene
+    W = rig.matrix_world
+    found = {}
+    for tname, names in TRACK_BONES.items():
+        bn = next((n for n in names if n in rig.pose.bones), None)
+        if bn:
+            found[tname] = ("bone", bn)
+    if weapon_object and weapon_object in bpy.data.objects:
+        found["weapon"] = ("object", weapon_object)
+    tracks = {t: {"pos": [], "rot": []} for t in found}
+    q0 = {}
+    for fr in range(f0, f1 + 1):
+        scene.frame_set(fr)
+        bpy.context.view_layer.update()
+        t = (fr - f0) / float(fps)
+        for tname, (kind, nm) in found.items():
+            mw = (W @ rig.pose.bones[nm].matrix) if kind == "bone" else bpy.data.objects[nm].matrix_world
+            q = mw.to_quaternion()
+            q0.setdefault(tname, q.copy())
+            dq = q0[tname].inverted() @ q
+            if dq.w < 0.0:
+                dq = -dq
+            ax, ang = dq.to_axis_angle()
+            deg = math.degrees(ang)
+            tracks[tname]["pos"].append((t, tuple(mw.translation)))
+            tracks[tname]["rot"].append((t, (ax.x * deg, ax.y * deg, ax.z * deg)))
+    return tracks
+
+
+def load_template(name, path=TEMPLATES_PATH):
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if name not in data["templates"]:
+        raise SystemExit(f"unknown template {name!r}; known: {', '.join(sorted(data['templates']))}")
+    return data["templates"][name]
+
+
 def _parse_windows(values):
     return [tuple(int(part) for part in value.split("-", 1)) for value in values or []]
 
@@ -256,6 +445,8 @@ def _cli(argv):
     parser.add_argument("--fps", type=float, default=30.0)
     parser.add_argument("--fast", action="append", help="Frame window allowed to move fast, e.g. 20-34. Repeatable.")
     parser.add_argument("--json", default="", help="Optional path for the full result.")
+    parser.add_argument("--beats", default="", help="Also check timing beats against this motion_templates.json entry.")
+    parser.add_argument("--weapon-object", default="", help="Object to track as the weapon when the rig has no weapon bone.")
     args = parser.parse_args(argv)
     if args.end <= args.start:
         parser.error("--end must be after --start: speed needs at least two frames.")
@@ -264,13 +455,16 @@ def _cli(argv):
         cmd = [BLENDER_EXE, "-b", os.path.abspath(args.blend), "--python-exit-code", "1",
                "--python", os.path.abspath(__file__), "--", *argv]
         proc = subprocess.run(cmd, capture_output=True, text=True)
-        lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("SPEED")]
+        lines = [ln for ln in proc.stdout.splitlines() if ln.startswith(("SPEED", "BEATS"))]
         if not lines:
             print(proc.stdout)
             print(proc.stderr, file=sys.stderr)
             return proc.returncode or 1
         print("\n".join(lines))
-        return 0 if any(ln.startswith("SPEED_RESULT: PASS") for ln in lines) else 2
+        ok = any(ln.startswith("SPEED_RESULT: PASS") for ln in lines)
+        if args.beats:
+            ok = ok and any(ln.startswith("BEATS_RESULT: PASS") for ln in lines)
+        return 0 if ok else 2
 
     rig = next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
     if not rig:
@@ -287,7 +481,23 @@ def _cli(argv):
     for v in res["violations"][:12]:
         print(f"SPEED over: frame {v['frame']} {v['bone']} {v['metric']} {v['value']} (cap {v['cap']})")
     print(f"SPEED_RESULT: {'PASS' if res['passed'] else 'FAIL'} ({len(res['violations'])} over the caps)")
-    return 0 if res["passed"] else 2
+    ok = res["passed"]
+    if args.beats:
+        tpl = load_template(args.beats)
+        tracks = sample_tracks_blender(rig, args.start, args.end, args.fps, args.weapon_object)
+        br = analyse_beats(tracks, tpl, (args.end - args.start) / args.fps, args.fps)
+        print(f"BEATS template {args.beats}: tracks {', '.join(sorted(tracks)) or 'none'}")
+        for b in br["beats"]:
+            state = "skip" if b["passed"] is None else ("ok" if b["passed"] else "FAIL")
+            extra = {k: v for k, v in b.items() if k not in ("beat", "passed", "why", "window_s")}
+            print(f"BEATS {state:4s} {b['beat']:28s} {b['window_s']} {extra} {b.get('why', '')}")
+        print(f"BEATS_RESULT: {'PASS' if br['passed'] else 'FAIL'} ({br['judged']} judged, {br['skipped']} skipped)")
+        ok = ok and br["passed"]
+        if args.json:
+            res["beats"] = br
+            with open(os.path.abspath(args.json), "w", encoding="utf-8") as fh:
+                json.dump(res, fh, indent=2)
+    return 0 if ok else 2
 
 
 if __name__ == "__main__":

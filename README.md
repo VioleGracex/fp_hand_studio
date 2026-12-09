@@ -1,6 +1,6 @@
-# FP Hand Studio (`v2.0.5`)
+# FP Hand Studio (`v2.2.5`)
 
-First-person hand and prop posing tools for **Blender 5.3+** and **Unreal Engine 5.8+**: a Blender addon, an MCP server (`mcp_server.py`), a skin contact and clipping check (`tactile_physics.py`), a six-side colour or X-ray audit sheet (`fp_hand_audit_sheet.py`), a wrist and finger speed check (`motion_guard.py`) and two agent skills.
+First-person hand and prop posing tools for **Blender 5.3+** and **Unreal Engine 5.8+**: a Blender addon, an MCP server (`mcp_server.py`), a skin contact and clipping check (`tactile_physics.py`), a six-side colour or X-ray audit sheet (`fp_hand_audit_sheet.py`), a wrist and finger speed check plus a timing-beat check (`motion_guard.py --beats`, templates in `motion_templates.json`; rules in `Docs/motion_reference/FP_MOTION_RULES.md`) and two agent skills.
 
 The contact check measures geometry only. It does not simulate mass, torque or balance.
 
@@ -50,4 +50,4 @@ Restart Blender afterwards. The installed copy reads the shared modules from thi
 - `fp_process_video.py` — grip process MP4 with an illustrative drop clip
 - `skills/` — Bundled `fp-hand-posing` and `fp-video-report` skills
 - `media/comparison/` — Baseline vs. FP Hand Studio comparison videos
-- `CHANGELOG.md` — Version history (`0..9` minor/patch rollover, unbounded major; currently `v2.0.5`)
+- `CHANGELOG.md` — Version history (`0..9` minor/patch rollover, unbounded major; currently `v2.2.5`)

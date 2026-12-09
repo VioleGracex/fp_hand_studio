@@ -2614,6 +2614,1615 @@
           }
         }
       }
+    },
+    "Musket Stock-Wrist Grip (Ulnar)": {
+      "category": "Hold",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "trigger",
+        "held_mm": 32.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -4.0,
+          "mcp": 30.0,
+          "pip": 50.0,
+          "dip": 30.0
+        },
+        "middle": {
+          "spread": 0.0,
+          "mcp": 66.0,
+          "pip": 78.0,
+          "dip": 48.0
+        },
+        "ring": {
+          "spread": 1.0,
+          "mcp": 70.0,
+          "pip": 82.0,
+          "dip": 52.0
+        },
+        "pinky": {
+          "spread": 3.0,
+          "mcp": 72.5,
+          "pip": 81.5,
+          "dip": 51.5
+        }
+      },
+      "thumb": {
+        "palmar_abd": -4.31,
+        "opp_adduct": 23.99,
+        "pronation_roll": 54.5,
+        "mcp": 28.0,
+        "ip": 57.5
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -4.0,
+                "mcp": 30.0,
+                "pip": 50.0,
+                "dip": 30.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 66.0,
+                "pip": 78.0,
+                "dip": 48.0
+              },
+              "ring": {
+                "spread": 1.0,
+                "mcp": 70.0,
+                "pip": 82.0,
+                "dip": 52.0
+              },
+              "pinky": {
+                "spread": 3.0,
+                "mcp": 72.5,
+                "pip": 81.5,
+                "dip": 51.5
+              }
+            },
+            "thumb": {
+              "palmar_abd": -4.31,
+              "opp_adduct": 23.99,
+              "pronation_roll": 54.5,
+              "mcp": 28.0,
+              "ip": 57.5
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -4.0,
+                "mcp": 30.0,
+                "pip": 50.0,
+                "dip": 30.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 66.0,
+                "pip": 78.0,
+                "dip": 48.0
+              },
+              "ring": {
+                "spread": 1.0,
+                "mcp": 70.0,
+                "pip": 82.0,
+                "dip": 52.0
+              },
+              "pinky": {
+                "spread": 3.0,
+                "mcp": 72.5,
+                "pip": 81.5,
+                "dip": 51.5
+              }
+            },
+            "thumb": {
+              "palmar_abd": -4.31,
+              "opp_adduct": 23.99,
+              "pronation_roll": 54.5,
+              "mcp": 28.0,
+              "ip": 57.5
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      },
+      "arm": {
+        "forearm_pronation": 20,
+        "ulnar_deviation": 26,
+        "note": "fingers wrap under the narrow stock wrist; bore in line with forearm"
+      }
+    },
+    "Trigger Finger Indexed (Off Trigger)": {
+      "category": "Hold",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "trigger_indexed",
+        "held_mm": 32.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -2.0,
+          "mcp": 12.0,
+          "pip": 14.0,
+          "dip": 8.0
+        },
+        "middle": {
+          "spread": 0.0,
+          "mcp": 66.0,
+          "pip": 78.0,
+          "dip": 48.0
+        },
+        "ring": {
+          "spread": 0.0,
+          "mcp": 70.0,
+          "pip": 82.0,
+          "dip": 52.0
+        },
+        "pinky": {
+          "spread": 0.0,
+          "mcp": 72.5,
+          "pip": 81.5,
+          "dip": 51.5
+        }
+      },
+      "thumb": {
+        "palmar_abd": 4.0,
+        "opp_adduct": 26.0,
+        "pronation_roll": 20.0,
+        "mcp": 12.0,
+        "ip": 8.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -2.0,
+                "mcp": 12.0,
+                "pip": 14.0,
+                "dip": 8.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 66.0,
+                "pip": 78.0,
+                "dip": 48.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 70.0,
+                "pip": 82.0,
+                "dip": 52.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 72.5,
+                "pip": 81.5,
+                "dip": 51.5
+              }
+            },
+            "thumb": {
+              "palmar_abd": 4.0,
+              "opp_adduct": 26.0,
+              "pronation_roll": 20.0,
+              "mcp": 12.0,
+              "ip": 8.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -2.0,
+                "mcp": 12.0,
+                "pip": 14.0,
+                "dip": 8.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 66.0,
+                "pip": 78.0,
+                "dip": 48.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 70.0,
+                "pip": 82.0,
+                "dip": 52.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 72.5,
+                "pip": 81.5,
+                "dip": 51.5
+              }
+            },
+            "thumb": {
+              "palmar_abd": 4.0,
+              "opp_adduct": 26.0,
+              "pronation_roll": 20.0,
+              "mcp": 12.0,
+              "ip": 8.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      },
+      "arm": {
+        "forearm_pronation": 20,
+        "ulnar_deviation": 14,
+        "note": "idle/sprint/reload: index straight along the frame above the guard"
+      }
+    },
+    "Forestock Cradle (Musket, Deep)": {
+      "category": "Hold",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "forend",
+        "held_mm": 38.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -2.8,
+          "mcp": 52.0,
+          "pip": 62.0,
+          "dip": 38.0
+        },
+        "middle": {
+          "spread": 2.8,
+          "mcp": 56.0,
+          "pip": 66.0,
+          "dip": 40.0
+        },
+        "ring": {
+          "spread": 0.0,
+          "mcp": 60.0,
+          "pip": 68.0,
+          "dip": 42.0
+        },
+        "pinky": {
+          "spread": 0.0,
+          "mcp": 62.0,
+          "pip": 70.0,
+          "dip": 44.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": -8.0,
+        "opp_adduct": 22.0,
+        "pronation_roll": 16.0,
+        "mcp": 8.0,
+        "ip": 6.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -2.8,
+                "mcp": 52.0,
+                "pip": 62.0,
+                "dip": 38.0
+              },
+              "middle": {
+                "spread": 2.8,
+                "mcp": 56.0,
+                "pip": 66.0,
+                "dip": 40.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 60.0,
+                "pip": 68.0,
+                "dip": 42.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 62.0,
+                "pip": 70.0,
+                "dip": 44.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -8.0,
+              "opp_adduct": 22.0,
+              "pronation_roll": 16.0,
+              "mcp": 8.0,
+              "ip": 6.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -2.8,
+                "mcp": 52.0,
+                "pip": 62.0,
+                "dip": 38.0
+              },
+              "middle": {
+                "spread": 2.8,
+                "mcp": 56.0,
+                "pip": 66.0,
+                "dip": 40.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 60.0,
+                "pip": 68.0,
+                "dip": 42.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 62.0,
+                "pip": 70.0,
+                "dip": 44.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -8.0,
+              "opp_adduct": 22.0,
+              "pronation_roll": 16.0,
+              "mcp": 8.0,
+              "ip": 6.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      },
+      "arm": {
+        "forearm_supination": 45,
+        "wrist_roll": 15,
+        "upperarm_external_roll": 15,
+        "note": "palm under the stock, 45-55 cm ahead of the firing hand"
+      }
+    },
+    "C-Clamp Handguard": {
+      "category": "Hold",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "c_clamp",
+        "held_mm": 40.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -1.4,
+          "mcp": 50.0,
+          "pip": 65.0,
+          "dip": 40.0
+        },
+        "middle": {
+          "spread": 1.4,
+          "mcp": 52.0,
+          "pip": 66.0,
+          "dip": 40.0
+        },
+        "ring": {
+          "spread": 0.0,
+          "mcp": 54.0,
+          "pip": 68.0,
+          "dip": 42.0
+        },
+        "pinky": {
+          "spread": 0.0,
+          "mcp": 56.0,
+          "pip": 68.0,
+          "dip": 42.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": 24.0,
+        "opp_adduct": 2.4,
+        "pronation_roll": 8.0,
+        "mcp": 6.0,
+        "ip": 0.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -1.4,
+                "mcp": 50.0,
+                "pip": 65.0,
+                "dip": 40.0
+              },
+              "middle": {
+                "spread": 1.4,
+                "mcp": 52.0,
+                "pip": 66.0,
+                "dip": 40.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 54.0,
+                "pip": 68.0,
+                "dip": 42.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 56.0,
+                "pip": 68.0,
+                "dip": 42.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 24.0,
+              "opp_adduct": 2.4,
+              "pronation_roll": 8.0,
+              "mcp": 6.0,
+              "ip": 0.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -1.4,
+                "mcp": 50.0,
+                "pip": 65.0,
+                "dip": 40.0
+              },
+              "middle": {
+                "spread": 1.4,
+                "mcp": 52.0,
+                "pip": 66.0,
+                "dip": 40.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 54.0,
+                "pip": 68.0,
+                "dip": 42.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 56.0,
+                "pip": 68.0,
+                "dip": 42.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 24.0,
+              "opp_adduct": 2.4,
+              "pronation_roll": 8.0,
+              "mcp": 6.0,
+              "ip": 0.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      },
+      "arm": {
+        "forearm_pronation": 18,
+        "note": "thumb over the top rail pointing forward"
+      }
+    },
+    "Ramrod Pinch-Draw": {
+      "category": "Precision",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "tripod_pinch",
+        "held_mm": 10.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -3.4,
+          "mcp": 44.0,
+          "pip": 52.0,
+          "dip": 34.0
+        },
+        "middle": {
+          "spread": 1.4,
+          "mcp": 48.0,
+          "pip": 56.0,
+          "dip": 36.0
+        },
+        "ring": {
+          "spread": 1.0,
+          "mcp": 70.0,
+          "pip": 82.0,
+          "dip": 54.0
+        },
+        "pinky": {
+          "spread": 2.0,
+          "mcp": 73.0,
+          "pip": 81.0,
+          "dip": 53.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": -1.88,
+        "opp_adduct": 22.58,
+        "pronation_roll": 54.5,
+        "mcp": 25.44,
+        "ip": 0.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -3.4,
+                "mcp": 44.0,
+                "pip": 52.0,
+                "dip": 34.0
+              },
+              "middle": {
+                "spread": 1.4,
+                "mcp": 48.0,
+                "pip": 56.0,
+                "dip": 36.0
+              },
+              "ring": {
+                "spread": 1.0,
+                "mcp": 70.0,
+                "pip": 82.0,
+                "dip": 54.0
+              },
+              "pinky": {
+                "spread": 2.0,
+                "mcp": 73.0,
+                "pip": 81.0,
+                "dip": 53.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -1.88,
+              "opp_adduct": 22.58,
+              "pronation_roll": 54.5,
+              "mcp": 25.44,
+              "ip": 0.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -3.4,
+                "mcp": 44.0,
+                "pip": 52.0,
+                "dip": 34.0
+              },
+              "middle": {
+                "spread": 1.4,
+                "mcp": 48.0,
+                "pip": 56.0,
+                "dip": 36.0
+              },
+              "ring": {
+                "spread": 1.0,
+                "mcp": 70.0,
+                "pip": 82.0,
+                "dip": 54.0
+              },
+              "pinky": {
+                "spread": 2.0,
+                "mcp": 73.0,
+                "pip": 81.0,
+                "dip": 53.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -1.88,
+              "opp_adduct": 22.58,
+              "pronation_roll": 54.5,
+              "mcp": 25.44,
+              "ip": 0.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      }
+    },
+    "Paper Cartridge Pinch": {
+      "category": "Precision",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "held_pinch",
+        "held_mm": 12.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -3.0,
+          "mcp": 40.0,
+          "pip": 48.0,
+          "dip": 36.0
+        },
+        "middle": {
+          "spread": 0.0,
+          "mcp": 60.0,
+          "pip": 76.0,
+          "dip": 52.0
+        },
+        "ring": {
+          "spread": 0.0,
+          "mcp": 70.0,
+          "pip": 86.0,
+          "dip": 58.0
+        },
+        "pinky": {
+          "spread": 0.0,
+          "mcp": 71.0,
+          "pip": 83.0,
+          "dip": 55.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": 3.0,
+        "opp_adduct": 9.0,
+        "pronation_roll": 40.75,
+        "mcp": 21.0,
+        "ip": 25.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -3.0,
+                "mcp": 40.0,
+                "pip": 48.0,
+                "dip": 36.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 60.0,
+                "pip": 76.0,
+                "dip": 52.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 70.0,
+                "pip": 86.0,
+                "dip": 58.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 71.0,
+                "pip": 83.0,
+                "dip": 55.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 3.0,
+              "opp_adduct": 9.0,
+              "pronation_roll": 40.75,
+              "mcp": 21.0,
+              "ip": 25.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -3.0,
+                "mcp": 40.0,
+                "pip": 48.0,
+                "dip": 36.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 60.0,
+                "pip": 76.0,
+                "dip": 52.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 70.0,
+                "pip": 86.0,
+                "dip": 58.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 71.0,
+                "pip": 83.0,
+                "dip": 55.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 3.0,
+              "opp_adduct": 9.0,
+              "pronation_roll": 40.75,
+              "mcp": 21.0,
+              "ip": 25.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      }
+    },
+    "Thumb Cock Pull (Hammer)": {
+      "category": "Action",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "thumb_hook",
+        "held_mm": 32.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -5.0,
+          "mcp": 24.0,
+          "pip": 46.0,
+          "dip": 26.0
+        },
+        "middle": {
+          "spread": 0.0,
+          "mcp": 68.0,
+          "pip": 78.0,
+          "dip": 50.0
+        },
+        "ring": {
+          "spread": 0.0,
+          "mcp": 72.0,
+          "pip": 82.0,
+          "dip": 54.0
+        },
+        "pinky": {
+          "spread": 0.0,
+          "mcp": 73.0,
+          "pip": 79.0,
+          "dip": 51.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": 6.0,
+        "opp_adduct": 1.6,
+        "pronation_roll": 14.0,
+        "mcp": 40.0,
+        "ip": 16.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -5.0,
+                "mcp": 24.0,
+                "pip": 46.0,
+                "dip": 26.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 68.0,
+                "pip": 78.0,
+                "dip": 50.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 72.0,
+                "pip": 82.0,
+                "dip": 54.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 73.0,
+                "pip": 79.0,
+                "dip": 51.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 6.0,
+              "opp_adduct": 1.6,
+              "pronation_roll": 14.0,
+              "mcp": 40.0,
+              "ip": 16.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -5.0,
+                "mcp": 24.0,
+                "pip": 46.0,
+                "dip": 26.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 68.0,
+                "pip": 78.0,
+                "dip": 50.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 72.0,
+                "pip": 82.0,
+                "dip": 54.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 73.0,
+                "pip": 79.0,
+                "dip": 51.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 6.0,
+              "opp_adduct": 1.6,
+              "pronation_roll": 14.0,
+              "mcp": 40.0,
+              "ip": 16.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      }
+    },
+    "Bolt Handle Grasp": {
+      "category": "Precision",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "tripod_pinch",
+        "held_mm": 18.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -3.4,
+          "mcp": 46.0,
+          "pip": 54.0,
+          "dip": 36.0
+        },
+        "middle": {
+          "spread": 1.4,
+          "mcp": 50.0,
+          "pip": 58.0,
+          "dip": 38.0
+        },
+        "ring": {
+          "spread": 1.0,
+          "mcp": 62.0,
+          "pip": 72.0,
+          "dip": 46.0
+        },
+        "pinky": {
+          "spread": 2.0,
+          "mcp": 68.0,
+          "pip": 78.0,
+          "dip": 50.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": -21.69,
+        "opp_adduct": 34.25,
+        "pronation_roll": 54.5,
+        "mcp": 54.5,
+        "ip": 0.5
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -3.4,
+                "mcp": 46.0,
+                "pip": 54.0,
+                "dip": 36.0
+              },
+              "middle": {
+                "spread": 1.4,
+                "mcp": 50.0,
+                "pip": 58.0,
+                "dip": 38.0
+              },
+              "ring": {
+                "spread": 1.0,
+                "mcp": 62.0,
+                "pip": 72.0,
+                "dip": 46.0
+              },
+              "pinky": {
+                "spread": 2.0,
+                "mcp": 68.0,
+                "pip": 78.0,
+                "dip": 50.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -21.69,
+              "opp_adduct": 34.25,
+              "pronation_roll": 54.5,
+              "mcp": 54.5,
+              "ip": 0.5
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -3.4,
+                "mcp": 46.0,
+                "pip": 54.0,
+                "dip": 36.0
+              },
+              "middle": {
+                "spread": 1.4,
+                "mcp": 50.0,
+                "pip": 58.0,
+                "dip": 38.0
+              },
+              "ring": {
+                "spread": 1.0,
+                "mcp": 62.0,
+                "pip": 72.0,
+                "dip": 46.0
+              },
+              "pinky": {
+                "spread": 2.0,
+                "mcp": 68.0,
+                "pip": 78.0,
+                "dip": 50.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -21.69,
+              "opp_adduct": 34.25,
+              "pronation_roll": 54.5,
+              "mcp": 54.5,
+              "ip": 0.5
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      }
+    },
+    "Pump Slide Grip": {
+      "category": "Hold",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "forend",
+        "held_mm": 45.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -2.8,
+          "mcp": 48.0,
+          "pip": 60.0,
+          "dip": 36.0
+        },
+        "middle": {
+          "spread": 2.8,
+          "mcp": 52.0,
+          "pip": 64.0,
+          "dip": 38.0
+        },
+        "ring": {
+          "spread": 0.0,
+          "mcp": 56.0,
+          "pip": 66.0,
+          "dip": 40.0
+        },
+        "pinky": {
+          "spread": 0.0,
+          "mcp": 60.0,
+          "pip": 68.0,
+          "dip": 42.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": -4.0,
+        "opp_adduct": 26.0,
+        "pronation_roll": 20.0,
+        "mcp": 10.0,
+        "ip": 8.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -2.8,
+                "mcp": 48.0,
+                "pip": 60.0,
+                "dip": 36.0
+              },
+              "middle": {
+                "spread": 2.8,
+                "mcp": 52.0,
+                "pip": 64.0,
+                "dip": 38.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 56.0,
+                "pip": 66.0,
+                "dip": 40.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 60.0,
+                "pip": 68.0,
+                "dip": 42.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -4.0,
+              "opp_adduct": 26.0,
+              "pronation_roll": 20.0,
+              "mcp": 10.0,
+              "ip": 8.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -2.8,
+                "mcp": 48.0,
+                "pip": 60.0,
+                "dip": 36.0
+              },
+              "middle": {
+                "spread": 2.8,
+                "mcp": 52.0,
+                "pip": 64.0,
+                "dip": 38.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 56.0,
+                "pip": 66.0,
+                "dip": 40.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 60.0,
+                "pip": 68.0,
+                "dip": 42.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -4.0,
+              "opp_adduct": 26.0,
+              "pronation_roll": 20.0,
+              "mcp": 10.0,
+              "ip": 8.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      },
+      "arm": {
+        "forearm_supination": 45,
+        "wrist_roll": 15,
+        "upperarm_external_roll": 10,
+        "note": "hand socket parented to the pump bone"
+      }
+    },
+    "Grenade Spoon Grip": {
+      "category": "Hold",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "sphere",
+        "held_mm": 60.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -6.0,
+          "mcp": 48.0,
+          "pip": 60.0,
+          "dip": 40.0
+        },
+        "middle": {
+          "spread": 0.0,
+          "mcp": 52.0,
+          "pip": 64.0,
+          "dip": 42.0
+        },
+        "ring": {
+          "spread": 5.0,
+          "mcp": 56.0,
+          "pip": 66.0,
+          "dip": 44.0
+        },
+        "pinky": {
+          "spread": 10.0,
+          "mcp": 58.0,
+          "pip": 68.0,
+          "dip": 46.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": -10.0,
+        "opp_adduct": 19.6,
+        "pronation_roll": 24.0,
+        "mcp": 20.0,
+        "ip": 16.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -6.0,
+                "mcp": 48.0,
+                "pip": 60.0,
+                "dip": 40.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 52.0,
+                "pip": 64.0,
+                "dip": 42.0
+              },
+              "ring": {
+                "spread": 5.0,
+                "mcp": 56.0,
+                "pip": 66.0,
+                "dip": 44.0
+              },
+              "pinky": {
+                "spread": 10.0,
+                "mcp": 58.0,
+                "pip": 68.0,
+                "dip": 46.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -10.0,
+              "opp_adduct": 19.6,
+              "pronation_roll": 24.0,
+              "mcp": 20.0,
+              "ip": 16.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -6.0,
+                "mcp": 48.0,
+                "pip": 60.0,
+                "dip": 40.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 52.0,
+                "pip": 64.0,
+                "dip": 42.0
+              },
+              "ring": {
+                "spread": 5.0,
+                "mcp": 56.0,
+                "pip": 66.0,
+                "dip": 44.0
+              },
+              "pinky": {
+                "spread": 10.0,
+                "mcp": 58.0,
+                "pip": 68.0,
+                "dip": 46.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": -10.0,
+              "opp_adduct": 19.6,
+              "pronation_roll": 24.0,
+              "mcp": 20.0,
+              "ip": 16.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      },
+      "arm": {
+        "note": "fingers clamp the spoon; thumb high on the spoon shoulder"
+      }
+    },
+    "Saber Grip (Thumb on Spine)": {
+      "category": "Hold",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "saber",
+        "held_mm": 26.0
+      },
+      "fingers": {
+        "index": {
+          "spread": -2.8,
+          "mcp": 56.0,
+          "pip": 70.0,
+          "dip": 44.0
+        },
+        "middle": {
+          "spread": 2.8,
+          "mcp": 60.0,
+          "pip": 74.0,
+          "dip": 46.0
+        },
+        "ring": {
+          "spread": 0.0,
+          "mcp": 64.0,
+          "pip": 78.0,
+          "dip": 48.0
+        },
+        "pinky": {
+          "spread": 0.0,
+          "mcp": 68.0,
+          "pip": 80.0,
+          "dip": 50.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": 2.0,
+        "opp_adduct": 27.6,
+        "pronation_roll": 22.0,
+        "mcp": 4.0,
+        "ip": 0.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -2.8,
+                "mcp": 56.0,
+                "pip": 70.0,
+                "dip": 44.0
+              },
+              "middle": {
+                "spread": 2.8,
+                "mcp": 60.0,
+                "pip": 74.0,
+                "dip": 46.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 64.0,
+                "pip": 78.0,
+                "dip": 48.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 68.0,
+                "pip": 80.0,
+                "dip": 50.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 2.0,
+              "opp_adduct": 27.6,
+              "pronation_roll": 22.0,
+              "mcp": 4.0,
+              "ip": 0.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": -2.8,
+                "mcp": 56.0,
+                "pip": 70.0,
+                "dip": 44.0
+              },
+              "middle": {
+                "spread": 2.8,
+                "mcp": 60.0,
+                "pip": 74.0,
+                "dip": 46.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 64.0,
+                "pip": 78.0,
+                "dip": 48.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 68.0,
+                "pip": 80.0,
+                "dip": 50.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 2.0,
+              "opp_adduct": 27.6,
+              "pronation_roll": 22.0,
+              "mcp": 4.0,
+              "ip": 0.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      },
+      "arm": {
+        "ulnar_deviation": 15,
+        "note": "blade angled about 30 deg forward"
+      }
+    },
+    "Pull-Ring Hook (Index)": {
+      "category": "Action",
+      "spread_ref": "closed",
+      "contact": {
+        "mode": "ring_hook",
+        "held_mm": 22.0
+      },
+      "fingers": {
+        "index": {
+          "spread": 0.0,
+          "mcp": 30.0,
+          "pip": 75.0,
+          "dip": 65.0
+        },
+        "middle": {
+          "spread": 0.0,
+          "mcp": 60.0,
+          "pip": 74.0,
+          "dip": 48.0
+        },
+        "ring": {
+          "spread": 0.0,
+          "mcp": 66.0,
+          "pip": 80.0,
+          "dip": 52.0
+        },
+        "pinky": {
+          "spread": 0.0,
+          "mcp": 70.0,
+          "pip": 82.0,
+          "dip": 54.0
+        }
+      },
+      "thumb": {
+        "palmar_abd": 4.0,
+        "opp_adduct": 15.6,
+        "pronation_roll": 14.0,
+        "mcp": 10.0,
+        "ip": 4.0
+      },
+      "rig_solved": {
+        "SK_BV_FPArms": {
+          "l": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": 0.0,
+                "mcp": 30.0,
+                "pip": 75.0,
+                "dip": 65.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 60.0,
+                "pip": 74.0,
+                "dip": 48.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 66.0,
+                "pip": 80.0,
+                "dip": 52.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 70.0,
+                "pip": 82.0,
+                "dip": 54.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 4.0,
+              "opp_adduct": 15.6,
+              "pronation_roll": 14.0,
+              "mcp": 10.0,
+              "ip": 4.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          },
+          "r": {
+            "spread_ref": "closed",
+            "fingers": {
+              "index": {
+                "spread": 0.0,
+                "mcp": 30.0,
+                "pip": 75.0,
+                "dip": 65.0
+              },
+              "middle": {
+                "spread": 0.0,
+                "mcp": 60.0,
+                "pip": 74.0,
+                "dip": 48.0
+              },
+              "ring": {
+                "spread": 0.0,
+                "mcp": 66.0,
+                "pip": 80.0,
+                "dip": 52.0
+              },
+              "pinky": {
+                "spread": 0.0,
+                "mcp": 70.0,
+                "pip": 82.0,
+                "dip": 54.0
+              }
+            },
+            "thumb": {
+              "palmar_abd": 4.0,
+              "opp_adduct": 15.6,
+              "pronation_roll": 14.0,
+              "mcp": 10.0,
+              "ip": 4.0
+            },
+            "qa": {
+              "bvh_overlap_pairs": 0,
+              "bvh_hits": [],
+              "pinch_gap_mm": null,
+              "rom_violations": 0,
+              "rom_list": []
+            }
+          }
+        }
+      },
+      "arm": {
+        "forearm_supination": 25,
+        "note": "twist then yank 12 cm in 0.10 s"
+      }
     }
   }
 }
