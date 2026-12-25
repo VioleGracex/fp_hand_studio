@@ -8,6 +8,11 @@
 
 ---
 
+## 2.3.9 (2026-12-25)
+- New README clips: one goblet held with typed angles (too loose, too tight) next to the studio grip, and one hand closing on three items. Hand and item stay fully in the picture, at full README width. The old matchbox clips are removed.
+- `render_readme_media.py` renders such clips from any solved grip and stops if a hand or item would be cut off; `compose_readme_media.py` joins them into GIF and MP4 with the measured contact numbers.
+- README version and pose count corrected.
+
 ## 2.3.8 (2026-12-24)
 - `fp_hand_audit_sheet.py` writes `<sheet>.json` beside every sheet (result, grip, side, prop, frame, blend). The v1 gate reads it as proof of a grip (item AN-13).
 
