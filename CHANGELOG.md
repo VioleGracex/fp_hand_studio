@@ -15,6 +15,7 @@
 
 ## 2.3.8 (2026-12-24)
 - `fp_hand_audit_sheet.py` writes `<sheet>.json` beside every sheet (result, grip, side, prop, frame, blend). The v1 gate reads it as proof of a grip (item AN-13).
+- `tests/wrist_straighten_check.py` checks the forearm hint against the pronation limit the add-on uses, and no longer stops when a roll can't be read.
 
 ## 2.3.7 (2026-12-24)
 - T-pose rigs no longer get both arms built backwards. The builder read "forward" from shoulder to hand; with the arms straight out that is a centimetre or so of noise. When it is under a quarter of the arm length, forward now comes from the shoulder line and up. Rigs with the arms reaching forward are unchanged.

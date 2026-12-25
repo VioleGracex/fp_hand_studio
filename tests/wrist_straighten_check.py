@@ -34,7 +34,7 @@ for side in ("r", "l"):
     pb.matrix = rig.matrix_world.inverted() @ nw; bpy.context.view_layer.update()
     roll = hk.forearm_roll_deg(rig, m.hand_bone)
     hint = S._forearm_roll_hint(rig, {side: {}})
-    good = bool(hint) == (abs(roll) >= 0.8 * hk.ARM_LIMITS["FOREARM_ROLL"])
+    good = bool(hint) == (roll is not None and abs(roll) >= 0.8 * hk.ARM_LIMITS["FOREARM_PRONATION"])
     ok &= good
-    print(f"ROLLHINT {side} roll {roll:.0f} hint {'yes' if hint else 'no'} {'OK' if good else 'FAIL'}")
+    print(f"ROLLHINT {side} roll {roll} hint {'yes' if hint else 'no'} {'OK' if good else 'FAIL'}")
 print("WRIST_STRAIGHTEN_CHECK", "OK" if ok else "FAIL")
