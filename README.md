@@ -1,4 +1,4 @@
-# FP Hand Studio (`v2.3.9`)
+# FP Hand Studio (`v2.4.0`)
 
 First-person hand and prop posing tools for **Blender 5.3+** and **Unreal Engine 5.8+**: a Blender addon, an MCP server (`mcp_server.py`), a skin contact and clipping check (`tactile_physics.py`), a six-side colour or X-ray audit sheet (`fp_hand_audit_sheet.py`), a wrist and finger speed check plus a timing-beat check (`motion_guard.py --beats`, templates in `motion_templates.json`; rules in `Docs/motion_reference/FP_MOTION_RULES.md`) and two agent skills.
 
@@ -8,15 +8,15 @@ The contact check measures geometry only. It does not simulate mass, torque or b
 
 ## What it does for you
 
-**The same goblet, hand and thumb, three ways.** Typing one set of finger angles leaves the fingers in the air or pushes them through the cup. The studio closes each finger until it touches.
+**The same hammer, hand and thumb, three ways.** Typing one set of finger angles leaves the fingers in the air or pushes them through the handle. The studio closes each finger until it touches.
 
-<img src="media/comparison/typed_vs_studio.gif" width="100%" alt="Goblet held with typed finger angles, too loose and too tight, next to the FP Hand Studio grip">
+<img src="media/comparison/typed_vs_studio.gif" width="100%" alt="Hammer held with typed finger angles, too loose and too tight, next to the FP Hand Studio grip">
 
 **One hand, three shapes.** Each grip is fitted to the item itself. Green dots mark where the skin touches it.
 
-<img src="media/comparison/grip_closing.gif" width="100%" alt="Fingers closing on a goblet, an egg on a stand and a pendant">
+<img src="media/comparison/grip_closing.gif" width="100%" alt="Fingers closing on a hammer, a screwdriver and a torch">
 
-Full-size videos: [comparison](media/comparison/typed_vs_studio.mp4) and [grips closing](media/comparison/grip_closing.mp4). The numbers under each hand come from the studio's own contact check. That check also flags stretched skin at this hand's thumb in every pose, typed or solved; that comes from the hand model, not the grip.
+Full-size videos: [comparison](media/comparison/typed_vs_studio.mp4) and [grips closing](media/comparison/grip_closing.mp4). The numbers under each hand come from the studio's own contact check. It also fails a grip that squashes or overstretches the skin; all three grips here pass.
 
 Make the same clips from your own grips with `render_readme_media.py`, then `compose_readme_media.py`.
 
@@ -56,4 +56,4 @@ Restart Blender afterwards. The installed copy reads the shared modules from thi
 - `fp_process_video.py` — grip process MP4 with an illustrative drop clip
 - `skills/` — Bundled `fp-hand-posing` and `fp-video-report` skills
 - `media/comparison/` — README clips: typed angles vs. studio grips, and grips closing on three items
-- `CHANGELOG.md` — Version history (`0..9` minor/patch rollover, unbounded major; currently `v2.3.9`)
+- `CHANGELOG.md` — Version history (`0..9` minor/patch rollover, unbounded major; currently `v2.4.0`)

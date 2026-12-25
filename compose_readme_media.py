@@ -1,6 +1,7 @@
 """Join frames from render_readme_media.py into the README clips (one wide GIF + MP4 each, nothing cropped).
 
   python compose_readme_media.py --frames <folder> --out media/comparison --ffmpeg <ffmpeg.exe>
+      --items hammer=Hammer screwdriver=Screwdriver torch=Torch
 
 Writes typed_vs_studio.(gif|mp4) and grip_closing.(gif|mp4). Every number on screen is read from the <name>.json
 contact reports, never typed here.
@@ -20,7 +21,10 @@ ap.add_argument("--frames", required=True)
 ap.add_argument("--out", required=True)
 ap.add_argument("--ffmpeg", default="ffmpeg")
 ap.add_argument("--fps", type=int, default=18)
+ap.add_argument("--items", nargs=3, required=True, metavar="name=Title",
+                help="three rendered jobs; the first is also the typed-vs-studio comparison")
 a = ap.parse_args()
+a.items = [x.split("=", 1) for x in a.items]
 
 W, PANEL, TOP, FOOT = 1440, 480, 66, 62          # MP4 size; the GIF is scaled to 960 wide
 H = TOP + PANEL + FOOT
@@ -50,7 +54,8 @@ def verdict(r):
     if gap > 1.5:
         return "Fingers up to %.0f mm off" % gap, RED
     touch = sum(d in r["contacts"] for d in FINGERS)
-    return "%d of 5 fingers touch%s" % (touch, ", palm too" if r["palm"] else ""), GREEN
+    said = "%d fingers%s touch" % (touch, " + palm" if r["palm"] else "")
+    return ("Passed: " + said if r["passed"] else said), GREEN
 
 
 def clip(out_name, panels):
@@ -89,15 +94,14 @@ def frames(name, tag):
 
 
 os.makedirs(a.out, exist_ok=True)
-rep = report("goblet")
-clip("typed_vs_studio", [(t, frames("goblet", k), *verdict(rep[k]), range(0, 999)) for t, k in
+first = a.items[0][0]
+rep = report(first)
+clip("typed_vs_studio", [(t, frames(first, k), *verdict(rep[k]), range(0, 999)) for t, k in
                          (("Typed angles: too loose", "loose"), ("Typed angles: too tight", "tight"),
                           ("FP Hand Studio", "solved"))])
 row = []
-for title, name in (("Goblet", "goblet"), ("Egg on a stand", "egg"), ("Pendant", "pendant")):
+for name, title in a.items:
     fs = frames(name, "close")
     fs = fs + [fs[-1]] * 22 + fs[::-1][8:]       # hold the finished grip, then open again so the loop has no jump
-    r = report(name)["solved"]
-    row.append((title, fs, "%d of 5 fingers touch%s" % (sum(d in r["contacts"] for d in FINGERS),
-                                                      ", palm too" if r["palm"] else ""), GREEN, range(34, 64)))
+    row.append((title, fs, *verdict(report(name)["solved"]), range(34, 64)))
 clip("grip_closing", row)

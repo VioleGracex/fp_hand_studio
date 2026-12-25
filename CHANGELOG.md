@@ -8,6 +8,10 @@
 
 ---
 
+## 2.4.0 (2026-12-26)
+- README clips redone with a hand that keeps its shape. The hand in the 2.3.9 clips had a squashed thumb base (skin stretched up to 9.5x, limit 1.9x); the new hammer, screwdriver and torch grips pass every check, skin included.
+- `compose_readme_media.py` takes the items to show with `--items`, and says "Passed" only when the full contact check passed.
+
 ## 2.3.9 (2026-12-25)
 - New README clips: one goblet held with typed angles (too loose, too tight) next to the studio grip, and one hand closing on three items. Hand and item stay fully in the picture, at full README width. The old matchbox clips are removed.
 - `render_readme_media.py` renders such clips from any solved grip and stops if a hand or item would be cut off; `compose_readme_media.py` joins them into GIF and MP4 with the measured contact numbers.

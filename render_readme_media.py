@@ -2,7 +2,7 @@
 
   blender -b -P render_readme_media.py -- --job job.json --out <frames folder> [--stills]
 
-job.json: {"blend": ..., "prop": ..., "side": "l", "name": "goblet", "size": [540, 540], "frames": 72,
+job.json: {"blend": ..., "prop": ..., "side": "l", "name": "hammer", "size": [540, 540], "frames": 72,
            "shots": ["loose", "tight", "solved", "close"], "typed": {"loose": [30, 30, 18], "tight": [60, 60, 36]},
            "start": -45, "swing": 50}
   typed   named poses with the same three angles on all four fingers, thumb left as solved: typed, not fitted
