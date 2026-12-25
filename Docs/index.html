@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>FP Hand Studio — Documentation & Visual Pose Hub</title>
+<style>
+  :root { --bg:#0b0e14; --panel:#141924; --border:#253045; --gold:#f0c36d; --green:#4cd98b; --blue:#64a8ff; --text:#e8eef8; --muted:#8f9db5; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:Inter,Segoe UI,system-ui,sans-serif; background:var(--bg); color:var(--text); padding:28px; max-width:1280px; margin:0 auto; }
+  header { display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:18px; margin-bottom:26px; }
+  h1 { margin:0; font-size:26px; color:var(--gold); }
+  .badges span { display:inline-block; padding:4px 10px; border-radius:99px; font-size:12px; font-weight:600; margin-left:8px; background:#1c2536; border:1px solid var(--border); color:var(--green); }
+  .cards { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-bottom:30px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; }
+  .card h2 { margin:0 0 8px; font-size:16px; color:var(--blue); }
+  .card p { margin:0 0 12px; font-size:13px; color:var(--muted); line-height:1.5; }
+  .btn { display:inline-block; padding:8px 14px; border-radius:8px; background:#1f2b40; color:var(--gold); text-decoration:none; font-size:13px; font-weight:600; border:1px solid var(--border); }
+  .gallery { display:grid; grid-template-columns:repeat(5,1fr); gap:12px; }
+  .pose { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:8px; text-align:center; }
+  .pose img { width:100%; border-radius:6px; display:block; margin-bottom:6px; background:#1a202c; }
+  .pose div { font-size:12px; color:var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>FP Hand Studio v2.6</h1>
+    <div style="color:var(--muted);font-size:13px;margin-top:4px;">First-Person Hand & Arm Animation Studio • Blender 5.3 + UE5.8 + 20-Tool MCP</div>
+  </div>
+  <div class="badges">
+    <span>20 MCP Tools</span>
+    <span>20 Zero-Overlap Poses</span>
+    <span>BVHTree Tactile Physics</span>
+    <span>$0.00 CC0</span>
+  </div>
+</header>
+
+<div class="cards">
+  <div class="card">
+    <h2>Live Kanban Board</h2>
+    <p>Track completed milestones (Tactile Physics, Studio Cameras, Paint-to-Grip) and upcoming v3 work (Male/Female Rig Spawner, Shoulder ROM, Retargeter).</p>
+    <a class="btn" href="coordination/kanban.html">Open Kanban Board →</a>
+  </div>
+  <div class="card">
+    <h2>Engineering & Animation Bible</h2>
+    <p>Complete reference for (F, S, P) kinematics, AAOS ROM limits, YXZ forearm twist, real inner-surface vertex physics, and all 20 MCP tools.</p>
+    <a class="btn" href="BIBLE.md">Read BIBLE.md →</a>
+  </div>
+  <div class="card">
+    <h2>Git Repository & Workflow</h2>
+    <p>Version-controlled directly at <code>_tools/fp_hand_studio/</code> so every Blender addon update, preset solve, and MCP tool stays tracked with zero broken paths.</p>
+    <a class="btn" href="../FP_HAND_WORKFLOW.md">Open Workflow Guide →</a>
+  </div>
+</div>
+
+<h2 style="color:var(--gold);margin-bottom:14px;">Visual Pose Library (20 BVH-Solved Poses)</h2>
+<div class="gallery" id="gallery">
+  <div class="pose"><img src="../pose_thumbnails/open_palm_flat.png"><div>Open Palm (Flat)</div></div>
+  <div class="pose"><img src="../pose_thumbnails/flat_hand_fingers_together.png"><div>Flat Hand (Together)</div></div>
+  <div class="pose"><img src="../pose_thumbnails/relaxed_idle.png"><div>Relaxed Idle</div></div>
+  <div class="pose"><img src="../pose_thumbnails/delicate_pinch_tip_to_tip.png"><div>Delicate Pinch</div></div>
+  <div class="pose"><img src="../pose_thumbnails/match_pin_pinch_tucked.png"><div>Match / Pin Pinch</div></div>
+  <div class="pose"><img src="../pose_thumbnails/key_lateral_pinch.png"><div>Key / Lateral Pinch</div></div>
+  <div class="pose"><img src="../pose_thumbnails/tripod_pinch_pen_chalk.png"><div>Tripod Pinch</div></div>
+  <div class="pose"><img src="../pose_thumbnails/flat_edge_pinch_photo_letter.png"><div>Flat Edge Pinch</div></div>
+  <div class="pose"><img src="../pose_thumbnails/small_box_phone_hold.png"><div>Small Box / Phone Hold</div></div>
+  <div class="pose"><img src="../pose_thumbnails/cylinder_handle_grip.png"><div>Cylinder / Handle Grip</div></div>
+  <div class="pose"><img src="../pose_thumbnails/wide_sphere_jar_grip.png"><div>Wide Sphere / Jar Grip</div></div>
+  <div class="pose"><img src="../pose_thumbnails/cupped_palm.png"><div>Cupped Palm</div></div>
+  <div class="pose"><img src="../pose_thumbnails/flat_tray_book_support.png"><div>Flat Tray / Book</div></div>
+  <div class="pose"><img src="../pose_thumbnails/trigger_pistol_grip.png"><div>Trigger / Pistol Grip</div></div>
+  <div class="pose"><img src="../pose_thumbnails/forend_rail_cradle.png"><div>Forend / Rail Cradle</div></div>
+  <div class="pose"><img src="../pose_thumbnails/closed_fist.png"><div>Closed Fist</div></div>
+  <div class="pose"><img src="../pose_thumbnails/hook_grip_drawer_ledge.png"><div>Hook Grip</div></div>
+  <div class="pose"><img src="../pose_thumbnails/reach_pre_grab_open.png"><div>Reach / Pre-Grab</div></div>
+  <div class="pose"><img src="../pose_thumbnails/point_button_press.png"><div>Point / Button Press</div></div>
+  <div class="pose"><img src="../pose_thumbnails/spread_push_ward_off.png"><div>Spread / Push</div></div>
+</div>
+</body>
+</html>
