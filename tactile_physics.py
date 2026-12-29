@@ -338,6 +338,7 @@ def verify_tactile_physics(
     extra_held=None,
     extended_ok=None,
     orient=None,
+    _pool=True,
 ):
     """Check skin contact and clipping between one posed hand and the prop it holds.
 
@@ -358,6 +359,14 @@ def verify_tactile_physics(
         raise ValueError(f"grip_type is required and must be one of {gl.GRIP_TYPES}, got {grip_type!r}.")
     if not target_prop_name:
         raise ValueError("target_prop_name is required: name the mesh this hand is holding.")
+
+    # 2.4.1: a load held between two hands (a keg, a crate) is squeezed by one hand against the other. Measured here,
+    # before this hand's evaluated mesh is opened. Counts only when both hands have 2 contacts of their own on the item.
+    other_push = []
+    if _pool and grip_type == "hold":
+        other_push = verify_tactile_physics(rig, other_side, grip_type="hold", target_prop_name=target_prop_name,
+                                            check_environment=False, extra_held=extra_held, extended_ok=extended_ok,
+                                            _pool=False)["pushes"]
 
     mesh_obj = find_rig_mesh(rig)
     if not mesh_obj:
@@ -591,6 +600,7 @@ def verify_tactile_physics(
 
         # 4. Could these contacts carry the prop?
         names = [c[0] for c in contacts]
+        two_hands = False
         pair_dots = [float(contacts[i][1].dot(contacts[j][1]))
                      for i in range(len(contacts)) for j in range(i + 1, len(contacts))]
         opposing_dot = min(pair_dots) if pair_dots else 1.0
@@ -608,6 +618,9 @@ def verify_tactile_physics(
         else:
             upward = any(c[1].z >= gl.SUPPORT_Z for c in contacts)
             support_ok = len(contacts) >= 2 and (upward or opposing_dot <= gl.OPPOSE_DOT)
+            if not support_ok and len(contacts) >= 2 and len(other_push) >= 2:
+                between = min(float(c[1].dot(o[1])) for c in contacts for o in other_push)
+                support_ok = two_hands = between <= gl.OPPOSE_DOT or any(o[1].z >= gl.SUPPORT_Z for o in other_push)
             # a hold that passes on two digits while the others stay straight looks broken in game
             # (BatonExample baton: index and ring at 0.5 deg passed). Name deliberate ones in extended_ok.
             touched = {n for n, _ in contacts}
@@ -625,7 +638,7 @@ def verify_tactile_physics(
             elif not support_ok:
                 failures.append(
                     f"NO SUPPORT: no contact carries the prop from below (z >= {gl.SUPPORT_Z}) "
-                    f"and none squeeze against each other (dot <= {gl.OPPOSE_DOT})"
+                    f"and none squeeze against each other or against the other hand (dot <= {gl.OPPOSE_DOT})"
                 )
 
         orient_res = None
@@ -719,6 +732,8 @@ def verify_tactile_physics(
             "environment_checked": bool(check_environment),
             "checked_env_objects": [e[0] for e in env_objs],
             "support_ok": support_ok,
+            "support_from_both_hands": two_hands,
+            "pushes": [(c[0], c[1].copy()) for c in contacts] if not _pool else None,
             "pad_alignment_ok": pad_alignment_ok,
             "active_contacts": names,
             "opposing_dot": round(opposing_dot, 3),

@@ -8,6 +8,9 @@
 
 ---
 
+## 2.4.1 (2026-12-29)
+- A load carried between two hands (keg, crate) is no longer refused with NO SUPPORT. Each hand was judged alone, so two palms pressing a keg from opposite sides could never pass. When both hands have 2 or more contacts of their own on the same item, one hand may now push against the other. A single hand, or a second hand that hardly touches, is judged as before. Result field `support_from_both_hands`. Test: `tests/two_hand_support_check.py <PropMesh> [frame]`, on a blend with both hands on one item.
+
 ## 2.4.0 (2026-12-26)
 - README clips redone with a hand that keeps its shape. The hand in the 2.3.9 clips had a squashed thumb base (skin stretched up to 9.5x, limit 1.9x); the new hammer, screwdriver and torch grips pass every check, skin included.
 - `compose_readme_media.py` takes the items to show with `--items`, and says "Passed" only when the full contact check passed.
